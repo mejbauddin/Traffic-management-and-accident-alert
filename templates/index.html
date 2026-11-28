@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FlowSense AI · Traffic Management & Accident Alert Command Center</title>
+<link rel="preconnect" href="https://miaoda.feishu.cn">
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Orbitron:wght@500;700;800;900&family=Rajdhani:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="/static/vendor/leaflet.min.css">
+<link rel="stylesheet" href="/static/css/dashboard.css">
+</head>
+<body>
+<div class="bg-grid"></div>
+<div class="bg-glow g1"></div>
+<div class="bg-glow g2"></div>
+
+<!-- ===================== TOP BAR ===================== -->
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">
+      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>
+    </div>
+    <div class="brand-text">
+      <h1>FlowSense <span>AI</span></h1>
+      <small>TRAFFIC MANAGEMENT &amp; ACCIDENT ALERT · COMMAND CENTER</small>
+    </div>
+  </div>
+  <div class="top-pipeline">
+    <span class="pipe-step"><b>1</b> Capture</span><i>›</i>
+    <span class="pipe-step"><b>2</b> AI Analyze</span><i>›</i>
+    <span class="pipe-step"><b>3</b> Map Alert</span><i>›</i>
+    <span class="pipe-step"><b>4</b> Verify</span><i>›</i>
+    <span class="pipe-step"><b>5</b> Dispatch</span><i>›</i>
+    <span class="pipe-step"><b>6</b> Reroute</span>
+  </div>
+  <div class="top-right">
+    <div class="engine-badge" id="engineBadge" title="Vision engine">
+      <span class="dot-live"></span><span id="engineText">Vision engine loading…</span>
+    </div>
+    <div class="clock" id="clock">--:--:--</div>
+    <div class="sys-pill"><span class="dot-live"></span>SYSTEM ONLINE</div>
+  </div>
+</header>
+
+<main class="layout">
+
+  <!-- ===================== KPI STRIP ===================== -->
+  <section class="kpi-row">
+    <div class="kpi-card k-red">
+      <div class="kpi-ico">⚠</div>
+      <div><div class="kpi-val" id="kpiActive">0</div><div class="kpi-lbl">Active incidents</div></div>
+    </div>
+    <div class="kpi-card k-cyan">
+      <div class="kpi-ico">🚨</div>
+      <div><div class="kpi-val" id="kpiAlerts">0</div><div class="kpi-lbl">Units dispatched</div></div>
+    </div>
+    <div class="kpi-card k-violet">
+      <div class="kpi-ico">🚗</div>
+      <div><div class="kpi-val" id="kpiVehicles">1,284</div><div class="kpi-lbl">Vehicles tracked</div></div>
+    </div>
+    <div class="kpi-card k-green">
+      <div class="kpi-ico">⚡</div>
+      <div><div class="kpi-val"><span id="kpiSpeed">18</span><small> km/h</small></div><div class="kpi-lbl">Avg corridor speed</div></div>
+    </div>
+  </section>
+
+  <!-- ===================== TWO MAPS ===================== -->
+  <section class="maps-grid">
+
+    <!-- ---------- MAP 1 : CAPTURE + ANALYSIS ---------- -->
+    <div class="panel map-panel">
+      <div class="panel-head">
+        <div class="ph-title"><span class="ph-ico">🎥</span> Map 1 · Incident Capture &amp; AI Analysis</div>
+        <div class="ph-sub">Pick a position on the map, upload that camera's clip, run the pre-trained vision model.</div>
+      </div>
+      <div class="map-wrap">
+        <div id="mapCapture" class="map"></div>
+        <div class="map-fx"></div>
+        <div class="map-hud hud-tl"><span class="hud-dot"></span>CAPTURE MAP · CLICK TO PIN INCIDENT</div>
+        <div class="map-hud hud-br" id="capCoords">LAT --.------ · LNG --.------</div>
+        <div class="map-hud hud-tr">
+          <button class="mini-btn" id="btnGps" type="button">◎ Use my GPS</button>
+        </div>
+      </div>
+
+      <div class="capture-bar">
+        <label class="dropzone" id="dropzone" for="fileInput">
+          <input type="file" id="fileInput" accept="video/*" hidden>
+          <div class="dz-ico">⬆</div>
+          <div class="dz-text"><b>Drop CCTV / webcam video here</b> or click to browse · MP4, WebM, MOV, MKV</div>
+          <div class="dz-file" id="fileLabel">No clip selected</div>
+        </label>
+        <div class="capture-actions">
+          <button class="btn btn-primary" id="btnAnalyze" type="button">🧠 Run AI Analysis</button>
+          <button class="btn btn-ghost" id="btnSimulate" type="button">⚡ Load Demo Incident</button>
+        </div>
+      </div>
+
+      <div class="sample-bar">
+        <span class="sample-label">🎬 Bundled test clips — click to analyse:</span>
+        <div class="sample-row" id="sampleRow"><span class="muted">Loading sample clips…</span></div>
+      </div>
+
+      <div class="analysis-box" id="analysisBox" hidden>
+        <div class="an-gauge">
+          <div class="gauge" id="anGauge"><div class="gauge-inner"><span id="anScore">0%</span><small>confidence</small></div></div>
+          <div class="an-meta">
+            <div class="an-row"><span>Severity</span><b id="anSeverity">—</b></div>
+            <div class="an-row"><span>Vehicles detected</span><b id="anVehicles">—</b></div>
+            <div class="an-row"><span>Peak motion</span><b id="anMotion">—</b></div>
+            <div class="an-row"><span>Impact time</span><b id="anImpact">—</b></div>
+            <div class="an-row"><span>Engine</span><b id="anEngine" class="engine-small">—</b></div>
+          </div>
+        </div>
+        <div class="an-chart">
+          <div class="an-sub">Motion Anomaly Signal (sampled frames)</div>
+          <canvas id="motionChart" height="120"></canvas>
+        </div>
+        <div class="an-evidence">
+          <div class="an-sub">Evidence frames</div>
+          <div class="evidence-grid" id="evidenceGrid"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ---------- MAP 2 : CITY TRAFFIC + RESPONSE ---------- -->
+    <div class="panel map-panel">
+      <div class="panel-head">
+        <div class="ph-title"><span class="ph-ico">🗺️</span> Map 2 · City Traffic &amp; Emergency Response</div>
+        <div class="ph-sub">Busy roads colour-coded · accident zone · green detour · live police &amp; ambulance movement.</div>
+      </div>
+      <div class="route-bar">
+        <button class="btn btn-cyan btn-sm" id="btnPickDest" type="button">🎯 Select Destination</button>
+        <button class="btn btn-ghost btn-sm" id="btnClearRoute" type="button">✕ Clear Route</button>
+        <div class="route-info" id="routeInfo" hidden>
+          <span>🛣️ <b id="routeDist">—</b> km</span>
+          <span>⏱️ <b id="routeEta">—</b> min</span>
+          <span id="routeMode" class="route-mode">—</span>
+          <span class="route-note" id="routeNote"></span>
+        </div>
+        <span class="route-hint" id="routeHint">Click “Select Destination”, then click the map to route from the incident (or Map 1 pin).</span>
+      </div>
+      <div class="map-wrap">
+        <div id="mapCity" class="map"></div>
+        <div class="map-fx"></div>
+        <div class="map-hud hud-tl"><span class="hud-dot"></span>LIVE TACTICAL MAP · TRAFFIC + UNITS</div>
+        <div class="map-hud hud-bl legend">
+          <span><i class="lg lg-free"></i>Flowing</span>
+          <span><i class="lg lg-mod"></i>Busy</span>
+          <span><i class="lg lg-heavy"></i>Congested</span>
+          <span><i class="lg lg-block"></i>Accident</span>
+          <span><i class="lg lg-route"></i>Detour</span>
+          <span><i class="lg lg-unit"></i>Help units</span>
+        </div>
+        <div class="map-hud hud-br" id="cityHudStatus">TILES: DARK MAP · LIVE</div>
+      </div>
+
+      <div class="city-bottom">
+        <div class="adv-panel">
+          <div class="adv-title">🧭 Driver Advisory &amp; Alternative Routes</div>
+          <div class="adv-empty" id="advEmpty">No active incident. Analyse a clip or load the demo to generate a detour and push driver alerts.</div>
+          <div id="advBody" hidden>
+            <div class="adv-blocked">Blocked segment: <b id="advBlocked">—</b></div>
+            <div class="adv-list" id="advList"></div>
+            <button class="btn btn-violet btn-block" id="btnBroadcast" type="button">📡 Push Reroute to Nearby Drivers</button>
+            <div class="adv-reach">
+              <div><b id="advNotified">0</b><span>Drivers notified</span></div>
+              <div><b id="advRerouted">0</b><span>Rerouted</span></div>
+              <div><b class="green">98.6%</b><span>Delivery rate</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="feed-panel">
+          <div class="adv-title">📡 Live Event Stream</div>
+          <div class="feed-list" id="feedList"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== THREE EMERGENCY ROOMS ===================== -->
+  <section class="rooms-grid">
+
+    <!-- HOSPITAL -->
+    <div class="panel room-card room-hospital">
+      <div class="room-head">
+        <div class="room-ico">🏥</div>
+        <div><h3>Hospital Verification Room</h3><small>City General Trauma Center · 1.2 km · ~3 min</small></div>
+        <span class="room-pill" id="hospStatusPill">AWAITING FOOTAGE</span>
+      </div>
+      <div class="room-empty" id="hospEmpty">
+        <div class="room-empty-ico">🎞️</div>
+        <p>No incident footage yet.<br>Analyse a clip in Map 1 or load the demo.</p>
+      </div>
+      <div class="room-body" id="hospBody" hidden>
+        <div class="room-incident">
+          <span id="hospId">—</span> · <span id="hospLoc">—</span> · <span id="hospTime">—</span>
+        </div>
+        <div class="hosp-media">
+          <img id="hospEvidence" alt="Accident evidence frame">
+          <video id="hospVideo" controls muted hidden></video>
+        </div>
+        <div class="field-label">Estimated severity (clinical decision)</div>
+        <div class="seg" id="severitySeg">
+          <button type="button" data-sev="minor">Minor</button>
+          <button type="button" data-sev="moderate" class="active">Moderate</button>
+          <button type="button" data-sev="severe">Severe</button>
+          <button type="button" data-sev="critical">Critical</button>
+        </div>
+        <textarea id="hospNotes" rows="2" placeholder="Clinical notes: visible damage, suspected injuries, dispatch recommendation…"></textarea>
+        <button class="btn btn-green btn-block" id="btnVerify" type="button">✅ Verify Footage &amp; Send Help</button>
+        <button class="btn btn-ghost btn-block" id="btnStandby" type="button">⏸ Stand By — No Ambulance Needed</button>
+      </div>
+    </div>
+
+    <!-- AMBULANCE -->
+    <div class="panel room-card room-ambulance">
+      <div class="room-head">
+        <div class="room-ico">🚑</div>
+        <div><h3>Ambulance Service Room</h3><small>Unit A-14 · Mercedes Sprinter ICU</small></div>
+        <span class="room-pill" id="ambStatusPill">STANDBY</span>
+      </div>
+      <div class="room-empty" id="ambEmpty">
+        <div class="room-empty-ico">🚑</div>
+        <p>Awaiting hospital verification.<br>Once dispatched, ETA and live movement appear here and on Map 2.</p>
+      </div>
+      <div class="room-body" id="ambBody" hidden>
+        <div class="eta-ring">
+          <svg viewBox="0 0 120 120" class="eta-svg">
+            <circle cx="60" cy="60" r="52" class="eta-track"></circle>
+            <circle cx="60" cy="60" r="52" class="eta-fill" id="ambEtaRing"></circle>
+          </svg>
+          <div class="eta-center"><span id="ambEta">--:--</span><small id="ambEtaLabel">ETA to scene</small></div>
+        </div>
+        <div class="room-incident">Unit <b id="ambUnit">A-14</b> → <span id="ambDest">Incident scene</span></div>
+        <div class="step-row" id="ambSteps">
+          <span class="step" data-step="enroute">En route</span>
+          <span class="step-arrow">›</span>
+          <span class="step" data-step="onscene">On scene</span>
+          <span class="step-arrow">›</span>
+          <span class="step" data-step="transport">Transport</span>
+          <span class="step-arrow">›</span>
+          <span class="step" data-step="resolved">Resolved</span>
+        </div>
+        <div class="room-actions">
+          <button class="btn btn-cyan" id="btnAmbScene" type="button">📍 Arrived On Scene</button>
+          <button class="btn btn-violet" id="btnAmbTransport" type="button">🏥 Transport to Hospital</button>
+          <button class="btn btn-green" id="btnAmbResolve" type="button">✔ Resolve &amp; Reopen Road</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- POLICE -->
+    <div class="panel room-card room-police">
+      <div class="room-head">
+        <div class="room-ico">🚓</div>
+        <div><h3>Police Station Room</h3><small>Central Precinct · Unit P-07 Traffic Patrol</small></div>
+        <span class="room-pill" id="polStatusPill">STANDBY</span>
+      </div>
+      <div class="room-empty" id="polEmpty">
+        <div class="room-empty-ico">🚓</div>
+        <p>Awaiting incident dispatch.<br>Road closure, green-wave and driver broadcast controls appear here.</p>
+      </div>
+      <div class="room-body" id="polBody" hidden>
+        <div class="room-incident">Incident <b id="polId">—</b> · <span id="polEta">P-07 ETA --:--</span></div>
+        <div class="toggle-row">
+          <div><b>Close affected road</b><small>Block the accident segment to traffic</small></div>
+          <label class="switch"><input type="checkbox" id="closureSwitch"><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div><b>Green-wave corridor</b><small>Sync signals for emergency vehicles</small></div>
+          <label class="switch"><input type="checkbox" id="greenSwitch"><span class="slider"></span></label>
+        </div>
+        <div class="pol-reach">
+          <div><b id="polNotified">0</b><span>Drivers notified</span></div>
+          <div><b id="polRerouted">0</b><span>Rerouted</span></div>
+        </div>
+        <button class="btn btn-violet btn-block" id="btnPoliceBroadcast" type="button">📡 Broadcast Driver Advisory</button>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span>FlowSense AI · Team <b>DevDynamos</b> · Pre-trained YOLOv4-tiny vision + Flask + Leaflet</span>
+    <span class="footer-note">Functional competition prototype: vision inference runs locally; hospital/EMS/police rooms are simulated state machines. Production adds real YOLOv8+DeepSORT, EMS/hospital APIs, OSRM routing and live traffic feeds.</span>
+  </footer>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script src="/static/vendor/leaflet.min.js"></script>
+<script src="/static/vendor/chart.umd.min.js"></script>
+<script src="/static/js/dashboard.js"></script>
+</body>
+</html>

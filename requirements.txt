@@ -1,0 +1,13 @@
+# FlowSense AI — Traffic Management & Accident Alert System
+# Python backend dependencies (Python 3.10 – 3.13 recommended)
+flask>=3.0.0
+# Pinned to 4.x: OpenCV 5 removed the Darknet importer used by YOLOv4-tiny.
+opencv-python-headless>=4.10.0,<5.0.0
+numpy>=1.26.0
+requests>=2.31.0
+
+# Optional: true YOLOv8 deep-learning backend (heavier, pulls PyTorch).
+# The default backend uses the pre-trained YOLOv4-tiny model via OpenCV DNN
+# (models/yolov4-tiny.weights, downloaded by download_model.py) and works
+# with only the packages above.
+# ultralytics>=8.3.0
