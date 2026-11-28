@@ -82,6 +82,13 @@ class EmergencyManager:
     def create_incident(self, lat: float, lng: float, analysis: dict[str, Any],
                         video_name: str | None = None, video_url: str | None = None,
                         demo: bool = False) -> dict[str, Any]:
+        # Resolve the real street segment at the scene (network call) outside
+        # the state lock so /api/state polling is not blocked.
+        road_info = None
+        try:
+            road_info = traffic.resolve_accident_road(lat, lng)
+        except Exception:
+            road_info = None
         with self.lock:
             iid = "FS-" + str(int(time.time()))[-6:] + uuid.uuid4().hex[:2].upper()
             roads = traffic.generate_roads((lat, lng))
@@ -101,6 +108,7 @@ class EmergencyManager:
                 "roads": roads,
                 "detour": detour,
                 "hospital": {"verified": False, "severity": None, "notes": "", "at": None},
+                "police": {"verified": False, "status": "awaiting", "notes": "", "at": None},
                 "ambulance_id": None,
                 "police_id": None,
                 "notified": 0,
@@ -108,15 +116,20 @@ class EmergencyManager:
                 "closed": False,
                 "green_wave": False,
                 "demo": demo,
+                "road_geometry": (road_info or {}).get("geometry"),
+                "block_geometry": (road_info or {}).get("block_geometry"),
+                "road_name": (road_info or {}).get("road_name", ""),
+                "road_source": (road_info or {}).get("source"),
+                "road_length_m": (road_info or {}).get("length_m"),
             }
             self.incidents[iid] = inc
             self._log("alert", f"Accident {iid} detected near {lat:.4f}, {lng:.4f} · confidence {analysis.get('confidence')}", iid)
             self._log("route", "Detour corridor generated · nearby drivers being advised", iid)
             return inc
 
-    def simulate_incident(self) -> dict[str, Any]:
-        lat = config.CITY_CENTER[0] + 0.0042
-        lng = config.CITY_CENTER[1] - 0.0031
+    def simulate_incident(self, lat: float | None = None, lng: float | None = None) -> dict[str, Any]:
+        lat = lat if lat is not None else config.CITY_CENTER[0] + 0.0042
+        lng = lng if lng is not None else config.CITY_CENTER[1] - 0.0031
         series = [round(0.08 + 0.55 * math.exp(-((i - 15) ** 2) / 12) + 0.05 * math.sin(i), 3)
                   for i in range(24)]
         analysis = {
@@ -151,32 +164,43 @@ class EmergencyManager:
             inc["severity"] = severity
             self._log("hospital", f"Hospital verified footage · severity {severity.upper()}", iid)
 
-            if dispatch and not inc["ambulance_id"]:
-                # Ambulance from hospital trauma centre.
-                h_lat = inc["lat"] + config.HOSPITAL_OFFSET[0]
-                h_lng = inc["lng"] + config.HOSPITAL_OFFSET[1]
-                amb_route = _route_between((h_lat, h_lng), (inc["lat"], inc["lng"]))
-                amb = self._make_unit("ambulance", "A-14", "Mercedes Sprinter · ICU",
-                                      (h_lat, h_lng), (inc["lat"], inc["lng"]),
-                                      amb_route, config.AMBULANCE_SPEED_KMH, iid)
-                inc["ambulance_id"] = amb["id"]
-
-                # Police from central precinct.
-                p_lat = inc["lat"] + config.POLICE_OFFSET[0]
-                p_lng = inc["lng"] + config.POLICE_OFFSET[1]
-                pol_route = _route_between((p_lat, p_lng), (inc["lat"], inc["lng"]), bend=-0.0014)
-                pol = self._make_unit("police", "P-07", "Traffic Patrol · Unit 7",
-                                      (p_lat, p_lng), (inc["lat"], inc["lng"]),
-                                      pol_route, config.POLICE_SPEED_KMH, iid)
-                inc["police_id"] = pol["id"]
-
+            if dispatch:
+                # Hospital Verification Room dispatches the AMBULANCE ONLY.
+                # Police is a separate room dispatched via /police/verify.
+                if not inc["ambulance_id"]:
+                    # Ambulance from hospital trauma centre.
+                    h_lat = inc["lat"] + config.HOSPITAL_OFFSET[0]
+                    h_lng = inc["lng"] + config.HOSPITAL_OFFSET[1]
+                    amb_route = _route_between((h_lat, h_lng), (inc["lat"], inc["lng"]))
+                    amb = self._make_unit("ambulance", "A-14", "Mercedes Sprinter · ICU",
+                                          (h_lat, h_lng), (inc["lat"], inc["lng"]),
+                                          amb_route, config.AMBULANCE_SPEED_KMH, iid)
+                    inc["ambulance_id"] = amb["id"]
+                    self._log("ambulance", "Ambulance A-14 dispatched · ETA ~3 min", iid)
                 inc["status"] = "dispatched"
-                inc["closed"] = True
-                inc["notified"] = 1284
-                inc["rerouted"] = 1190
-                self._log("ambulance", "Ambulance A-14 dispatched · ETA ~3 min", iid)
-                self._log("police", "Police P-07 dispatched · road closure initiated", iid)
+            return inc
+
+    def verify_police(self, iid: str, notes: str = "", dispatch: bool = True) -> dict[str, Any]:
+        """Police Station verification: dispatch P-07 or stand by (no unit)."""
+        with self.lock:
+            inc = self.incidents.get(iid)
+            if not inc:
+                raise KeyError(iid)
+            if dispatch:
+                self._dispatch_police(inc)
+                inc["status"] = "dispatched"
+                inc["notified"] = inc.get("notified") or 1284
+                inc["rerouted"] = inc.get("rerouted") or 1190
+                inc["police"] = {"verified": True, "status": "dispatched",
+                                 "notes": notes or "Footage verified by traffic control.",
+                                 "at": _now_hms()}
+                self._log("police", "Police P-07 dispatched from Central Precinct · closure initiated", iid)
                 self._log("broadcast", "1,284 drivers notified · 1,190 rerouted via green corridor", iid)
+            else:
+                inc["police"] = {"verified": True, "status": "standby",
+                                 "notes": notes or "No police unit required at this time.",
+                                 "at": _now_hms()}
+                self._log("police", "Police Station standing by · no unit dispatched", iid)
             return inc
 
     def _make_unit(self, kind: str, uid: str, label: str, start: tuple[float, float],
@@ -194,6 +218,22 @@ class EmergencyManager:
         }
         self.units[uid] = unit
         return unit
+
+    def _dispatch_police(self, inc: dict[str, Any]) -> dict[str, Any] | None:
+        """Create the P-07 traffic patrol unit if not already dispatched."""
+        if inc.get("police_id"):
+            return self.units.get(inc["police_id"])
+        p_lat = inc["lat"] + config.POLICE_OFFSET[0]
+        p_lng = inc["lng"] + config.POLICE_OFFSET[1]
+        pol_route = _route_between((p_lat, p_lng), (inc["lat"], inc["lng"]), bend=-0.0014)
+        pol = self._make_unit("police", "P-07", "Traffic Patrol · Unit 7",
+                              (p_lat, p_lng), (inc["lat"], inc["lng"]),
+                              pol_route, config.POLICE_SPEED_KMH, inc["id"])
+        inc["police_id"] = pol["id"]
+        inc["closed"] = True
+        inc["police"] = {"verified": True, "status": "dispatched",
+                         "notes": inc.get("police", {}).get("notes", ""), "at": _now_hms()}
+        return pol
 
     def set_ambulance_status(self, iid: str, status: str) -> dict[str, Any]:
         with self.lock:

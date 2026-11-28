@@ -241,6 +241,12 @@ textarea:focus{border-color:var(--cyan);box-shadow:var(--glow-cyan)}
 .pol-reach div{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}
 .pol-reach b{font-family:'Orbitron';font-size:18px;color:var(--violet);display:block}
 .pol-reach span{font-size:10.5px;color:var(--muted)}
+.pol-standby{display:flex;flex-direction:column;gap:11px;
+  background:rgba(255,194,75,.07);border:1px solid rgba(255,194,75,.35);border-radius:12px;padding:14px}
+.pol-standby>div{display:flex;gap:11px;align-items:flex-start}
+.pol-standby-ico{font-size:24px;line-height:1.1;flex:none}
+.pol-standby b{font-size:13px;color:var(--amber);display:block;margin-bottom:3px}
+.pol-standby small{font-size:11.5px;color:var(--muted);line-height:1.55}
 
 /* footer + toast */
 .footer{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);
@@ -283,14 +289,23 @@ textarea:focus{border-color:var(--cyan);box-shadow:var(--glow-cyan)}
 .map-scifi-gaode .leaflet-tile-pane{filter:invert(.94) hue-rotate(188deg) saturate(1.45) brightness(.46) contrast(1.22)}
 /* live Gaode traffic tiles: real-road traffic overlay, subdued for the dark theme */
 #mapCity .traffic-pane{pointer-events:none}
-#mapCity .traffic-pane .leaflet-tile{opacity:.45;filter:saturate(1.25) contrast(1.05) brightness(.84)}
+#mapCity .traffic-pane .leaflet-tile{opacity:.38;filter:saturate(1.3) contrast(1.05) brightness(.82)}
 #mapCity.picking{cursor:crosshair}
 .radar-sweep{width:132px;height:132px;border-radius:50%;pointer-events:none;
   background:conic-gradient(from 0deg,rgba(56,225,255,.42),transparent 55%);
   animation:spin 3.2s linear infinite;}
-.radar-sweep.radar-red{background:conic-gradient(from 0deg,rgba(255,46,99,.52),transparent 55%)}
+.radar-sweep.radar-red{background:conic-gradient(from 0deg,rgba(255,46,99,.30),transparent 55%)}
 .accident-zone{animation:zonePulse 1.7s ease-in-out infinite}
 @keyframes zonePulse{0%,100%{opacity:.95}50%{opacity:.4}}
+.accident-road-line{filter:drop-shadow(0 0 7px rgba(255,46,99,.95));animation:roadPulse 1.8s ease-in-out infinite}
+.accident-road-glow{filter:blur(.4px)}
+@keyframes roadPulse{0%,100%{opacity:.98}50%{opacity:.7}}
+.accident-road-tag{display:flex;align-items:center;justify-content:center;height:24px;padding:0 10px;border-radius:12px;
+  background:rgba(40,6,18,.85);border:1px solid rgba(255,46,99,.9);color:#ffd7e2;font-size:11px;font-weight:800;
+  letter-spacing:.12em;white-space:nowrap;box-shadow:0 0 14px rgba(255,46,99,.55);text-shadow:0 0 6px rgba(255,46,99,.9)}
+.accident-block{filter:drop-shadow(0 0 9px rgba(255,46,99,.85));animation:blockPulse 2.1s ease-in-out infinite}
+.accident-block-glow{filter:blur(.5px)}
+@keyframes blockPulse{0%,100%{opacity:.95}50%{opacity:.6}}
 @keyframes spin{to{transform:rotate(360deg)}}
 .route-glow{filter:drop-shadow(0 0 6px rgba(56,225,255,.9))}
 .dest-marker{font-size:24px;filter:drop-shadow(0 0 8px var(--cyan))}

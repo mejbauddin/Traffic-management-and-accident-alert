@@ -10,6 +10,7 @@ feeds (TomTom / HERE / Google Maps Traffic) and a routing engine (OSRM/GraphHopp
 """
 from __future__ import annotations
 
+import concurrent.futures
 import heapq
 import json
 import math
@@ -68,10 +69,12 @@ def _point_segment_distance(p: tuple[float, float], a: tuple[float, float],
 OSRM_BASE = "https://router.project-osrm.org/route/v1/driving"
 
 
-def _osrm_request(points: list[tuple[float, float]], alternatives: bool = False, timeout: int = 9) -> dict[str, Any]:
+def _osrm_request(points: list[tuple[float, float]], alternatives: bool = False,
+                 timeout: int = 9, steps: bool = False) -> dict[str, Any]:
     coord_str = ";".join(f"{lng:.6f},{lat:.6f}" for lat, lng in points)
     url = (f"{OSRM_BASE}/{coord_str}?overview=full&geometries=geojson"
-           f"&alternatives={'true' if alternatives else 'false'}&steps=false")
+           f"&alternatives={'true' if alternatives else 'false'}"
+           f"&steps={'true' if steps else 'false'}")
     req = urllib.request.Request(url, headers={"User-Agent": "FlowSense-Competition/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
@@ -148,6 +151,185 @@ def osrm_route(start: tuple[float, float], dest: tuple[float, float],
         "note": note,
         "congested_avoided": 0,
         "source": "osrm",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Accident-road geometry: trace the REAL street segment at the incident so the
+# map can paint it red (same visual language as yellow congestion tiles).
+# Overpass/OSM vector data is preferred in production; here we reconstruct the
+# local road with the reachable OSRM demo server (compass probes + prefixes).
+# ---------------------------------------------------------------------------
+def _bearing_deg(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dl = math.radians(lng2 - lng1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+
+
+def _offset_point(lat: float, lng: float, bearing_deg: float, dist_m: float) -> tuple[float, float]:
+    br = math.radians(bearing_deg)
+    dlat = dist_m * math.cos(br) / 110540.0
+    dlng = dist_m * math.sin(br) / (111320.0 * math.cos(math.radians(lat)))
+    return lat + dlat, lng + dlng
+
+
+def _prefix_until(pts: list[list[float]], max_m: float) -> list[list[float]]:
+    """Return the polyline prefix starting at pts[0] up to ~max_m long."""
+    if len(pts) < 2:
+        return list(pts)
+    out = [list(pts[0])]
+    acc = 0.0
+    for a, b in zip(pts[:-1], pts[1:]):
+        seg = haversine_m(tuple(a), tuple(b))
+        if seg <= 0:
+            continue
+        if acc + seg >= max_m:
+            t = (max_m - acc) / seg
+            out.append([round(a[0] + (b[0] - a[0]) * t, 6),
+                        round(a[1] + (b[1] - a[1]) * t, 6)])
+            break
+        out.append(list(b))
+        acc += seg
+    return out
+
+
+def _angular_diff(a: float, b: float) -> float:
+    d = abs(a - b) % 360.0
+    return min(d, 360.0 - d)
+
+
+def _point_in_poly(p: tuple[float, float], poly: list[list[float]]) -> bool:
+    """Ray-casting point-in-polygon; points are [lat, lng]."""
+    x, y = p
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if (y1 > y) != (y2 > y):
+            x_int = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+            if x < x_int:
+                inside = not inside
+    return inside
+
+
+def _build_block_loop(lat: float, lng: float, radius_m: float = 330.0,
+                      n: int = 8, timeout: int = 12) -> list[list[float]] | None:
+    """Route a closed real-road loop around the accident (the affected block).
+
+    Places n ring points around the scene and asks OSRM to connect them in
+    order along drivable streets, returning a closed polyline. Returns None
+    when the service is unreachable or the loop does not enclose the scene.
+    """
+    ring = [_offset_point(lat, lng, k * 360.0 / n, radius_m) for k in range(n)]
+    waypoints = ring + [ring[0]]  # close the ring
+    try:
+        data = _osrm_request(waypoints, alternatives=False, timeout=timeout)
+        route = data["routes"][0]
+        pts = _route_poly(route)
+        if len(pts) < 4:
+            return None
+        if haversine_m(tuple(pts[0]), tuple(pts[-1])) > 80:
+            return None  # not actually closed
+        total = sum(haversine_m(tuple(a), tuple(b)) for a, b in zip(pts[:-1], pts[1:]))
+        if total < 300 or total > 9000:
+            return None
+        if not _point_in_poly((lat, lng), pts):
+            return None
+        if haversine_m(tuple(pts[0]), tuple(pts[-1])) < 20:
+            pts = pts[:-1]  # Leaflet closes polygons itself
+        return pts
+    except Exception:
+        return None
+
+
+def resolve_accident_road(lat: float, lng: float, probe_m: float = 340.0,
+                           radius_m: float = 300.0, timeout: int = 8) -> dict[str, Any] | None:
+    """Trace the real road through (lat, lng) and return a red-ready polyline.
+
+    Probes 8 compass directions with OSRM, keeps the straightest real-street
+    prefixes leaving the scene, and joins the two opposite halves into one
+    continuous segment. Returns None when the routing service is unreachable
+    (the frontend then falls back to the red accident zone circle).
+    """
+    bearings = [k * 45.0 for k in range(8)]
+    probes = [_offset_point(lat, lng, b, probe_m) for b in bearings]
+
+    def _one(item: tuple[int, tuple[float, float]]) -> dict[str, Any] | None:
+        idx, (plat, plng) = item
+        try:
+            data = _osrm_request([(lat, lng), (plat, plng)],
+                                 alternatives=False, timeout=timeout, steps=True)
+            route = data["routes"][0]
+            pts = _route_poly(route)
+            pref = _prefix_until(pts, radius_m)
+            if len(pref) < 2:
+                return None
+            path_len = sum(haversine_m(tuple(a), tuple(b))
+                           for a, b in zip(pref[:-1], pref[1:]))
+            net = haversine_m(tuple(pref[0]), tuple(pref[-1]))
+            straight = net / path_len if path_len > 0 else 0.0
+            b0 = _bearing_deg(pref[0][0], pref[0][1], pref[1][0], pref[1][1])
+            name = ""
+            try:
+                name = (route.get("legs", [{}])[0]
+                        .get("steps", [{}])[0].get("name") or "")
+            except Exception:
+                name = ""
+            return {"i": idx, "pref": pref, "path_len": path_len,
+                    "straight": straight, "b0": b0, "name": name}
+        except Exception:
+            return None
+
+    results: list[dict[str, Any]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        probe_futs = [pool.submit(_one, item) for item in enumerate(probes)]
+        loop_fut = pool.submit(_build_block_loop, lat, lng)
+        for fut in probe_futs:
+            res = fut.result()
+            if res:
+                results.append(res)
+        block = loop_fut.result()
+
+    segment: list[list[float]] | None = None
+    road_name = ""
+    bearing: float | None = None
+    length_m = 0.0
+    if results:
+        best = max(results, key=lambda r: r["straight"] * min(r["path_len"], radius_m * 1.3))
+        forward = best["pref"]
+
+        # Join the opposite-direction half when it clearly leaves along the same road.
+        opp = next((r for r in results if r["i"] == (best["i"] + 4) % 8), None)
+        combined = forward
+        if opp and len(opp["pref"]) >= 2 and _angular_diff(opp["b0"], best["b0"]) > 100:
+            reversed_opp = list(reversed(opp["pref"]))
+            combined = reversed_opp[:-1] + forward
+
+        # Drop near-duplicate consecutive points.
+        cleaned: list[list[float]] = []
+        for p in combined:
+            if not cleaned or haversine_m(tuple(cleaned[-1]), tuple(p)) > 3.0:
+                cleaned.append([round(p[0], 6), round(p[1], 6)])
+        if len(cleaned) >= 2:
+            segment = cleaned
+            road_name = best.get("name", "")
+            bearing = round(best["b0"], 1)
+            length_m = round(sum(haversine_m(tuple(a), tuple(b))
+                                 for a, b in zip(cleaned[:-1], cleaned[1:])), 1)
+
+    if not segment and not block:
+        return None
+
+    return {
+        "geometry": segment,
+        "block_geometry": block,
+        "road_name": road_name,
+        "source": "osrm-real-segment",
+        "bearing": bearing,
+        "length_m": length_m,
     }
 
 

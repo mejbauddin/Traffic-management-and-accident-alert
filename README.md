@@ -82,8 +82,10 @@ Windows one-click: double-click **`run.bat`** (installs deps, downloads model, s
   `traffic-surveillance.avi`). Click a sample chip to run the full YOLO
   analysis and generate an incident.
 - Open **http://127.0.0.1:8000/?demo=full** for an autopilot demo: simulated
-  accident → hospital verification → ambulance/police dispatch → transport to
-  hospital → destination route. Use **`?demo=route`** for routing only.
+  accident → hospital verification (ambulance A-14) → independent police
+  verification (P-07) → transport to hospital → destination route. The Hospital
+  and Police rooms dispatch their own units separately. Use **`?demo=route`**
+  for routing only.
 
 ---
 
@@ -130,9 +132,10 @@ FlowSense-Python-System/
 | POST | `/api/analyze` | Multipart `video` + `lat` + `lng` → analysis + incident |
 | POST | `/api/incident/simulate` | Generate a demo accident incident |
 | GET | `/api/state` | Full snapshot: incidents, units, feed, KPIs |
-| POST | `/api/incident/<id>/verify` | Hospital verify + dispatch (`severity`, `notes`, `dispatch`) |
+| POST | `/api/incident/<id>/verify` | Hospital verify + **ambulance A-14 only** (`severity`, `notes`, `dispatch`) |
 | POST | `/api/incident/<id>/ambulance` | `{status: enroute/onscene/transport/resolved}` |
-| POST | `/api/incident/<id>/police` | `{closed: bool, green: bool}` |
+| POST | `/api/incident/<id>/police/verify` | Police verify + **patrol P-07 only** (`notes`, `dispatch`; `dispatch:false` = stand by) |
+| POST | `/api/incident/<id>/police` | `{closed: bool, green: bool}` toggles after police dispatch |
 | POST | `/api/incident/<id>/broadcast` | Push driver advisory |
 | GET | `/uploads/<file>` | Uploaded clips / evidence frames |
 

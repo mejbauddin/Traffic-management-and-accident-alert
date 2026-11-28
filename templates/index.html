@@ -267,28 +267,51 @@
     <div class="panel room-card room-police">
       <div class="room-head">
         <div class="room-ico">🚓</div>
-        <div><h3>Police Station Room</h3><small>Central Precinct · Unit P-07 Traffic Patrol</small></div>
-        <span class="room-pill" id="polStatusPill">STANDBY</span>
+        <div><h3>Police Station Verification Room</h3><small>Central Precinct · Unit P-07 Traffic Patrol</small></div>
+        <span class="room-pill" id="polStatusPill">AWAITING FOOTAGE</span>
       </div>
       <div class="room-empty" id="polEmpty">
         <div class="room-empty-ico">🚓</div>
-        <p>Awaiting incident dispatch.<br>Road closure, green-wave and driver broadcast controls appear here.</p>
+        <p>No incident footage yet.<br>Analyse a clip in Map 1 or load the demo to verify and dispatch patrol.</p>
       </div>
       <div class="room-body" id="polBody" hidden>
         <div class="room-incident">Incident <b id="polId">—</b> · <span id="polEta">P-07 ETA --:--</span></div>
-        <div class="toggle-row">
-          <div><b>Close affected road</b><small>Block the accident segment to traffic</small></div>
-          <label class="switch"><input type="checkbox" id="closureSwitch"><span class="slider"></span></label>
+
+        <!-- Verification decision (mirrors Hospital Verification Room) -->
+        <div id="polDecisionBox">
+          <div class="hosp-media">
+            <img id="polEvidence" alt="Accident evidence frame">
+            <video id="polVideo" controls muted hidden></video>
+          </div>
+          <div class="field-label">Police assessment (traffic-control decision)</div>
+          <textarea id="polNotes" rows="2" placeholder="Traffic-control notes: lane closure, patrol assignment, green-wave / detour recommendation…"></textarea>
+          <button class="btn btn-green btn-block" id="btnPolVerify" type="button">✅ Verify Footage &amp; Send Help</button>
+          <button class="btn btn-ghost btn-block" id="btnPolStandby" type="button">⏸ Stand By — No Police Needed</button>
         </div>
-        <div class="toggle-row">
-          <div><b>Green-wave corridor</b><small>Sync signals for emergency vehicles</small></div>
-          <label class="switch"><input type="checkbox" id="greenSwitch"><span class="slider"></span></label>
+
+        <!-- Stand-by confirmation -->
+        <div class="pol-standby" id="polStandbyBox" hidden>
+          <div class="pol-standby-ico">⏸</div>
+          <div><b>Police Station standing by</b><small>Footage reviewed — no patrol unit dispatched. You can still send P-07 if the situation changes.</small></div>
+          <button class="btn btn-cyan btn-block" id="btnPolDispatchLater" type="button">🚓 Dispatch P-07 Anyway</button>
         </div>
-        <div class="pol-reach">
-          <div><b id="polNotified">0</b><span>Drivers notified</span></div>
-          <div><b id="polRerouted">0</b><span>Rerouted</span></div>
+
+        <!-- Post-dispatch operations -->
+        <div id="polOps" hidden>
+          <div class="toggle-row">
+            <div><b>Close affected road</b><small>Block the accident segment to traffic</small></div>
+            <label class="switch"><input type="checkbox" id="closureSwitch"><span class="slider"></span></label>
+          </div>
+          <div class="toggle-row">
+            <div><b>Green-wave corridor</b><small>Sync signals for emergency vehicles</small></div>
+            <label class="switch"><input type="checkbox" id="greenSwitch"><span class="slider"></span></label>
+          </div>
+          <div class="pol-reach">
+            <div><b id="polNotified">0</b><span>Drivers notified</span></div>
+            <div><b id="polRerouted">0</b><span>Rerouted</span></div>
+          </div>
+          <button class="btn btn-violet btn-block" id="btnPoliceBroadcast" type="button">📡 Broadcast Driver Advisory</button>
         </div>
-        <button class="btn btn-violet btn-block" id="btnPoliceBroadcast" type="button">📡 Broadcast Driver Advisory</button>
       </div>
     </div>
   </section>

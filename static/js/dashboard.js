@@ -6,6 +6,46 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
 
+  /* Gaode (AutoNavi) tiles use GCJ-02; backend/OSRM geometry is WGS-84.
+     Convert WGS->GCJ when plotting backend coordinates on Map 2 so the red
+     accident segment and routes sit exactly on the displayed streets. */
+  function _outOfChina(lat, lng) {
+    return lat < 0.8293 || lat > 55.8271 || lng < 72.004 || lng > 137.8347;
+  }
+  function _tLat(x, y) {
+    let r = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+    r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3;
+    r += (20 * Math.sin(y * Math.PI) + 40 * Math.sin(y / 3 * Math.PI)) * 2 / 3;
+    r += (160 * Math.sin(y / 12 * Math.PI) + 320 * Math.sin(y * Math.PI / 30)) * 2 / 3;
+    return r;
+  }
+  function _tLng(x, y) {
+    let r = 300 + x + 2 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+    r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3;
+    r += (20 * Math.sin(x * Math.PI) + 40 * Math.sin(x / 3 * Math.PI)) * 2 / 3;
+    r += (150 * Math.sin(x / 12 * Math.PI) + 300 * Math.sin(x / 30 * Math.PI)) * 2 / 3;
+    return r;
+  }
+  function wgs2gcj(lat, lng) {
+    if (_outOfChina(lat, lng)) return [lat, lng];
+    const a = 6378245.0, ee = 0.00669342162296594323;
+    let dLat = _tLat(lng - 105.0, lat - 35.0);
+    let dLng = _tLng(lng - 105.0, lat - 35.0);
+    const radLat = lat / 180.0 * Math.PI;
+    let magic = Math.sin(radLat);
+    magic = 1 - ee * magic * magic;
+    const sqrtMagic = Math.sqrt(magic);
+    dLat = (dLat * 180.0) / ((a * (1 - ee)) / (magic * sqrtMagic) * Math.PI);
+    dLng = (dLng * 180.0) / (a / sqrtMagic * Math.cos(radLat) * Math.PI);
+    return [lat + dLat, lng + dLng];
+  }
+  function gcj2wgs(lat, lng) {
+    if (_outOfChina(lat, lng)) return [lat, lng];
+    const g = wgs2gcj(lat, lng);
+    return [lat * 2 - g[0], lng * 2 - g[1]];
+  }
+  function Wp(pts) { return (pts || []).map(p => wgs2gcj(p[0], p[1])); }
+
   const state = {
     capLat: 31.2304, capLng: 121.4737,
     mapCap: null, mapCity: null, capMarker: null,
@@ -322,44 +362,85 @@
     state.incidentLayer.clearLayers();
     state.stationLayer.clearLayers();
 
-    // red accident zone on the actual road location
-    L.circle([inc.lat, inc.lng], {
-      radius: 210, color: '#ff2e63', weight: 2.5, opacity: .95,
-      fillColor: '#ff2e63', fillOpacity: .13, className: 'accident-zone',
-    }).addTo(state.incidentLayer);
-    L.marker([inc.lat, inc.lng], {
-      icon: L.divIcon({ className: '', html: '<div class="radar-sweep radar-red"></div>', iconSize: [132, 132], iconAnchor: [66, 66] }),
+    // Gaode tiles are GCJ-02; backend geometry is WGS-84 → convert for display.
+    const il = wgs2gcj(inc.lat, inc.lng);
+    // Trace the REAL accident street in red — same visual language as the
+    // yellow congestion lines on the live traffic tiles.
+    const roadGeom = Array.isArray(inc.road_geometry) ? Wp(inc.road_geometry) : null;
+    if (roadGeom && roadGeom.length > 1) {
+      L.polyline(roadGeom, {
+        color: '#ff2e63', weight: 20, opacity: .18, lineCap: 'round', lineJoin: 'round',
+        className: 'accident-road-glow',
+      }).addTo(state.incidentLayer);
+      L.polyline(roadGeom, {
+        color: '#ff2e63', weight: 7.5, opacity: .98, lineCap: 'round', lineJoin: 'round',
+        className: 'accident-road-line',
+      }).addTo(state.incidentLayer)
+        .bindTooltip(`<b>Accident segment</b><br>${inc.road_name ? inc.road_name + ' · ' : ''}red line = affected road`);
+      const mid = roadGeom[Math.floor(roadGeom.length / 2)];
+      L.marker(mid, {
+        icon: L.divIcon({ className: '', html: '<div class="accident-road-tag">⚠ ACCIDENT ROAD</div>', iconSize: [164, 24], iconAnchor: [82, 26] }),
+        interactive: false,
+      }).addTo(state.incidentLayer);
+    } else {
+      // Fallback zone circle when real road geometry could not be resolved.
+      L.circle([il[0], il[1]], {
+        radius: 210, color: '#ff2e63', weight: 2.5, opacity: .95,
+        fillColor: '#ff2e63', fillOpacity: .13, className: 'accident-zone',
+      }).addTo(state.incidentLayer);
+    }
+    // Closed real-road block perimeter around the accident (the full red block).
+    const blockGeom = Array.isArray(inc.block_geometry) ? Wp(inc.block_geometry) : null;
+    if (blockGeom && blockGeom.length >= 4) {
+      L.polygon(blockGeom, {
+        color: '#ff2e63', weight: 18, opacity: .14, fill: false, lineJoin: 'round',
+        className: 'accident-block-glow',
+      }).addTo(state.incidentLayer);
+      L.polygon(blockGeom, {
+        color: '#ff2e63', weight: 5, opacity: .95, fillColor: '#ff2e63', fillOpacity: .10,
+        lineJoin: 'round', className: 'accident-block',
+      }).addTo(state.incidentLayer)
+        .bindTooltip('<b>Accident road block</b><br>Closed affected block · red perimeter');
+    }
+    L.marker([il[0], il[1]], {
+      icon: L.divIcon({ className: '', html: '<div class="radar-sweep radar-red"></div>', iconSize: [84, 84], iconAnchor: [42, 42] }),
       interactive: false
     }).addTo(state.incidentLayer);
-    L.marker([inc.lat, inc.lng], {
+    L.marker([il[0], il[1]], {
       icon: L.divIcon({ className: '', html: '<div class="pulse-marker"><div class="pm-dot"></div></div>', iconSize: [22, 22], iconAnchor: [11, 11] })
     }).addTo(state.incidentLayer).bindPopup(`<b>${inc.id}</b><br>Accident zone · ${inc.severity}`);
 
-    // stations
-    const hLat = inc.lat + 0.0062, hLng = inc.lng + 0.0058;
-    const pLat = inc.lat - 0.0074, pLng = inc.lng + 0.0046;
+    // stations (backend offsets are WGS-84 → convert to Gaode datum)
+    const h0 = wgs2gcj(inc.lat + 0.0062, inc.lng + 0.0058);
+    const p0 = wgs2gcj(inc.lat - 0.0074, inc.lng + 0.0046);
+    const hLat = h0[0], hLng = h0[1], pLat = p0[0], pLng = p0[1];
     L.marker([hLat, hLng], { icon: L.divIcon({ className: '', html: '<div class="station-marker">🏥</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) })
       .addTo(state.stationLayer).bindTooltip('City General Trauma Center');
     L.marker([pLat, pLng], { icon: L.divIcon({ className: '', html: '<div class="station-marker">🚓</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) })
       .addTo(state.stationLayer).bindTooltip('Central Police Precinct');
 
-    // No synthetic detour geometry on the map: real traffic tiles show the
-    // roads (yellow/red for heavy flow); alternative routes stay as text
-    // cards in the Driver Advisory panel.
-    state.mapCity.fitBounds(
-      L.latLngBounds([[inc.lat, inc.lng], [hLat, hLng], [pLat, pLng]]),
-      { padding: [60, 60], maxZoom: 14 }
-    );
+    // Focus on the full red block when available, else the traced street,
+    // else the whole response scene (hospital/police).
+    let bounds;
+    if (blockGeom && blockGeom.length >= 4) {
+      bounds = [[il[0], il[1]], ...blockGeom];
+    } else if (roadGeom) {
+      bounds = [[il[0], il[1]], ...roadGeom];
+    } else {
+      bounds = [[il[0], il[1]], [hLat, hLng], [pLat, pLng]];
+    }
+    state.mapCity.fitBounds(L.latLngBounds(bounds), { padding: [70, 70], maxZoom: 15 });
   }
 
   function updateUnits(units) {
     const seen = {};
     units.forEach(u => {
       seen[u.id] = true;
+      const up = wgs2gcj(u.lat, u.lng);
       if (state.unitMarkers[u.id]) {
-        state.unitMarkers[u.id].setLatLng([u.lat, u.lng]);
+        state.unitMarkers[u.id].setLatLng(up);
       } else {
-        state.unitMarkers[u.id] = L.marker([u.lat, u.lng], { icon: unitIcon(u.kind) })
+        state.unitMarkers[u.id] = L.marker(up, { icon: unitIcon(u.kind) })
           .addTo(state.unitLayer).bindTooltip(`${u.id} · ${u.label} · ${u.status}`);
       }
     });
@@ -372,9 +453,10 @@
     units.forEach(u => {
       if ((u.status === 'enroute' || u.status === 'transport') && u.route && u.route.length > 1) {
         const col = u.kind === 'ambulance' ? '#38e1ff' : '#9b6bff';
-        L.polyline(u.route, { color: col, weight: 9, opacity: .16, lineCap: 'round', lineJoin: 'round' })
+        const ur = Wp(u.route);
+        L.polyline(ur, { color: col, weight: 9, opacity: .16, lineCap: 'round', lineJoin: 'round' })
           .addTo(state.unitRouteLayer);
-        L.polyline(u.route, {
+        L.polyline(ur, {
           color: col, weight: 2.8, opacity: .95, dashArray: '10 8',
           className: 'unit-route-anim', lineCap: 'round',
         }).addTo(state.unitRouteLayer);
@@ -406,7 +488,8 @@
       else { img.hidden = true; vid.hidden = true; }
       const pill = $('hospStatusPill');
       if (inc.hospital && inc.hospital.verified) {
-        pill.textContent = 'VERIFIED · DISPATCHED'; pill.className = 'room-pill live';
+        pill.textContent = inc.ambulance_id ? 'VERIFIED · DISPATCHED' : 'VERIFIED · STAND BY';
+        pill.className = 'room-pill ' + (inc.ambulance_id ? 'live' : 'busy');
       } else {
         pill.textContent = 'AWAITING VERIFICATION'; pill.className = 'room-pill busy';
       }
@@ -453,22 +536,42 @@
       });
     }
 
-    // POLICE
+    // POLICE — verification decision, stand-by, or dispatched operations
     const pol = inc && inc.police_id ? units.find(u => u.id === inc.police_id) : null;
-    if (!pol) {
+    const polState = inc && inc.police ? inc.police.status : 'awaiting';
+    if (!inc) {
       $('polEmpty').hidden = false; $('polBody').hidden = true;
-      $('polStatusPill').textContent = 'STANDBY'; $('polStatusPill').className = 'room-pill';
+      $('polStatusPill').textContent = 'AWAITING FOOTAGE'; $('polStatusPill').className = 'room-pill';
     } else {
       $('polEmpty').hidden = true; $('polBody').hidden = false;
       $('polId').textContent = inc.id;
-      $('polEta').textContent = `P-07 ETA ${pol.status === 'enroute' ? fmtETA(pol.eta_s) : 'ON SCENE'}`;
-      $('closureSwitch').checked = !!inc.closed;
-      $('greenSwitch').checked = !!inc.green_wave;
-      $('polNotified').textContent = (inc.notified || 0).toLocaleString();
-      $('polRerouted').textContent = (inc.rerouted || 0).toLocaleString();
+
+      const pev = (inc.analysis && inc.analysis.evidence && inc.analysis.evidence[0]);
+      const pimg = $('polEvidence'), pvid = $('polVideo');
+      if (pev) { pimg.src = pev; pimg.hidden = false; pvid.hidden = true; }
+      else if (inc.video_url) { pvid.src = inc.video_url; pvid.hidden = false; pimg.hidden = true; }
+      else { pimg.hidden = true; pvid.hidden = true; }
+
+      const decisionBox = $('polDecisionBox'), standbyBox = $('polStandbyBox'), ops = $('polOps');
       const pill = $('polStatusPill');
-      pill.textContent = inc.closed ? 'ROAD CLOSED' : 'PATROL ACTIVE';
-      pill.className = 'room-pill ' + (inc.closed ? 'busy' : 'live');
+      if (pol) {
+        decisionBox.hidden = true; standbyBox.hidden = true; ops.hidden = false;
+        $('polEta').textContent = `P-07 ETA ${pol.status === 'enroute' ? fmtETA(pol.eta_s) : 'ON SCENE'}`;
+        $('closureSwitch').checked = !!inc.closed;
+        $('greenSwitch').checked = !!inc.green_wave;
+        $('polNotified').textContent = (inc.notified || 0).toLocaleString();
+        $('polRerouted').textContent = (inc.rerouted || 0).toLocaleString();
+        pill.textContent = inc.closed ? 'ROAD CLOSED · P-07' : 'PATROL ACTIVE · P-07';
+        pill.className = 'room-pill ' + (inc.closed ? 'busy' : 'live');
+      } else if (polState === 'standby') {
+        decisionBox.hidden = true; ops.hidden = true; standbyBox.hidden = false;
+        $('polEta').textContent = 'P-07 STANDING BY';
+        pill.textContent = 'STAND BY · NO UNIT'; pill.className = 'room-pill busy';
+      } else {
+        decisionBox.hidden = false; standbyBox.hidden = true; ops.hidden = true;
+        $('polEta').textContent = 'P-07 ETA --:--';
+        pill.textContent = 'AWAITING VERIFICATION'; pill.className = 'room-pill busy';
+      }
     }
   }
 
@@ -552,7 +655,7 @@
         });
         const d = await res.json();
         if (!d.ok) throw new Error(d.error);
-        toast('Hospital verified · ambulance A-14 & police P-07 dispatched.');
+        toast('Hospital verified · ambulance A-14 dispatched. Police stays on standby until the Police room verifies.');
         pollState();
       } catch (e) { toast('Dispatch failed: ' + e.message); }
       finally { btn.disabled = false; btn.innerHTML = '✅ Verify Footage &amp; Send Help'; }
@@ -568,6 +671,29 @@
       if (d.ok) toast('Hospital reviewed footage — stand by, no ambulance dispatched.');
       pollState();
     });
+
+    const polVerify = async (dispatch) => {
+      const inc = state.currentIncident; if (!inc) return toast('No active incident.');
+      const btn = dispatch ? $('btnPolVerify') : $('btnPolStandby');
+      const oldHtml = btn.innerHTML; btn.disabled = true;
+      btn.textContent = dispatch ? '⏳ Verifying & dispatching…' : '⏳ Standing by…';
+      try {
+        const res = await fetch(`/api/incident/${inc.id}/police/verify`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notes: $('polNotes').value, dispatch })
+        });
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.error);
+        toast(dispatch
+          ? 'Police verified · P-07 dispatched, road closure initiated.'
+          : 'Police Station standing by — no patrol unit dispatched.');
+        pollState();
+      } catch (e) { toast('Police action failed: ' + e.message); }
+      finally { btn.disabled = false; btn.innerHTML = oldHtml; }
+    };
+    $('btnPolVerify').addEventListener('click', () => polVerify(true));
+    $('btnPolStandby').addEventListener('click', () => polVerify(false));
+    $('btnPolDispatchLater').addEventListener('click', () => polVerify(true));
 
     const amb = (status, msg) => async () => {
       const inc = state.currentIncident; if (!inc) return;
@@ -690,7 +816,9 @@
   }
 
   function setRouteStart(lat, lng) {
-    state.routeStart = { lat, lng };
+    // lat/lng here are map (GCJ-02) click coordinates; the backend uses WGS-84.
+    const w = gcj2wgs(lat, lng);
+    state.routeStart = { lat: w[0], lng: w[1], gcjLat: lat, gcjLng: lng };
     if (state.startMarker) state.routeLayer.removeLayer(state.startMarker);
     state.startMarker = L.marker([lat, lng], { icon: pinIcon('start'), zIndexOffset: 900 }).addTo(state.routeLayer);
     $('routeFrom').textContent = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
@@ -698,7 +826,8 @@
   }
 
   function setRouteDest(lat, lng) {
-    state.routeDest = { lat, lng };
+    const w = gcj2wgs(lat, lng);
+    state.routeDest = { lat: w[0], lng: w[1], gcjLat: lat, gcjLng: lng };
     if (state.endMarker) state.routeLayer.removeLayer(state.endMarker);
     state.endMarker = L.marker([lat, lng], { icon: pinIcon('end'), zIndexOffset: 900 }).addTo(state.routeLayer);
     $('routeTo').textContent = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
@@ -711,8 +840,12 @@
 
   function useIncidentAsStart() {
     const inc = state.currentIncident;
-    const s = inc ? { lat: inc.lat, lng: inc.lng } : { lat: state.capLat, lng: state.capLng };
-    setRouteStart(s.lat, s.lng);
+    if (inc) {
+      const g = wgs2gcj(inc.lat, inc.lng);
+      setRouteStart(g[0], g[1]);
+    } else {
+      setRouteStart(state.capLat, state.capLng);
+    }
     setPickMode('dest');
     toast(inc ? 'Start set to the accident scene — pick a destination.' : 'Start set to the Map 1 pin — pick a destination.');
   }
@@ -781,15 +914,19 @@
   function drawRoute(r) {
     state.routeLayer.clearLayers();
     if (state.driverTimer) { clearInterval(state.driverTimer); state.driverTimer = null; }
-    const pts = r.route;
-    // re-add endpoint pins (clearLayers removed them)
+    const pts = Wp(r.route);
+    // re-add endpoint pins (clearLayers removed them); pins live in GCJ map coords
     if (state.routeStart) {
-      state.startMarker = L.marker([state.routeStart.lat, state.routeStart.lng],
-        { icon: pinIcon('start'), zIndexOffset: 900 }).addTo(state.routeLayer);
+      const sp = state.routeStart.gcjLat != null
+        ? [state.routeStart.gcjLat, state.routeStart.gcjLng]
+        : wgs2gcj(state.routeStart.lat, state.routeStart.lng);
+      state.startMarker = L.marker(sp, { icon: pinIcon('start'), zIndexOffset: 900 }).addTo(state.routeLayer);
     }
     if (state.routeDest) {
-      state.endMarker = L.marker([state.routeDest.lat, state.routeDest.lng],
-        { icon: pinIcon('end'), zIndexOffset: 900 }).addTo(state.routeLayer);
+      const dp = state.routeDest.gcjLat != null
+        ? [state.routeDest.gcjLat, state.routeDest.gcjLng]
+        : wgs2gcj(state.routeDest.lat, state.routeDest.lng);
+      state.endMarker = L.marker(dp, { icon: pinIcon('end'), zIndexOffset: 900 }).addTo(state.routeLayer);
     }
     // outer glow + mid halo + bright flowing dashed core (holographic corridor)
     L.polyline(pts, { color: 'rgba(56,225,255,.13)', weight: 13, opacity: 1, lineCap: 'round', lineJoin: 'round' }).addTo(state.routeLayer);
@@ -862,7 +999,14 @@
           if (demo === 'full' && state.currentIncident) {
             await fetch(`/api/incident/${state.currentIncident.id}/verify`, {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ severity: 'severe', notes: 'Demo autopilot: CCTV footage verified, dispatch authorized.', dispatch: true })
+              body: JSON.stringify({ severity: 'severe', notes: 'Demo autopilot: CCTV footage verified, ambulance dispatched.', dispatch: true })
+            });
+            pollState();
+            // Police room is independent: verify + dispatch P-07 via its own endpoint.
+            await new Promise((r) => setTimeout(r, 1500));
+            await fetch(`/api/incident/${state.currentIncident.id}/police/verify`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ notes: 'Demo autopilot: traffic control verified footage, P-07 dispatched.', dispatch: true })
             });
             pollState();
             // after on-scene assessment, transport the patient to hospital
@@ -881,8 +1025,11 @@
           const dest = inc
             ? { lat: inc.lat + 0.014, lng: inc.lng + 0.016 }
             : { lat: 31.244, lng: 121.488 };
-          setRouteStart(start.lat, start.lng);
-          setRouteDest(dest.lat, dest.lng);
+          // demo coordinates are WGS-84; setters expect map (GCJ-02) coords
+          const sg = wgs2gcj(start.lat, start.lng);
+          const dg = wgs2gcj(dest.lat, dest.lng);
+          setRouteStart(sg[0], sg[1]);
+          setRouteDest(dg[0], dg[1]);
         } catch (e) { /* demo hook stays silent */ }
       }, 3200);
     }

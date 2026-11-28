@@ -160,7 +160,13 @@ def analyze():
 
 @app.route("/api/incident/simulate", methods=["POST"])
 def simulate():
-    incident = manager.simulate_incident()
+    data = request.get_json(silent=True) or {}
+    try:
+        lat = float(data["lat"]) if data.get("lat") is not None else None
+        lng = float(data["lng"]) if data.get("lng") is not None else None
+    except (TypeError, ValueError):
+        lat = lng = None
+    incident = manager.simulate_incident(lat=lat, lng=lng)
     return jsonify({"ok": True, "incident": incident})
 
 
@@ -194,6 +200,20 @@ def ambulance(iid: str):
         inc = manager.set_ambulance_status(iid, status)
     except KeyError:
         return jsonify({"ok": False, "error": "Incident or ambulance not found."}), 404
+    return jsonify({"ok": True, "incident": inc})
+
+
+@app.route("/api/incident/<iid>/police/verify", methods=["POST"])
+def police_verify(iid: str):
+    data = request.get_json(silent=True) or {}
+    try:
+        inc = manager.verify_police(
+            iid,
+            notes=data.get("notes", ""),
+            dispatch=bool(data.get("dispatch", True)),
+        )
+    except KeyError:
+        return jsonify({"ok": False, "error": "Incident not found."}), 404
     return jsonify({"ok": True, "incident": inc})
 
 
