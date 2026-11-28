@@ -11,8 +11,10 @@ feeds (TomTom / HERE / Google Maps Traffic) and a routing engine (OSRM/GraphHopp
 from __future__ import annotations
 
 import heapq
+import json
 import math
 import random
+import urllib.request
 from typing import Any
 
 ROAD_NAMES = [
@@ -60,46 +62,166 @@ def _point_segment_distance(p: tuple[float, float], a: tuple[float, float],
     return math.hypot(px - cx, py - cy), (cy / ky, cx / kx)
 
 
-def generate_roads(center: tuple[float, float], n: int = 16) -> list[dict[str, Any]]:
-    """Deterministic stylised road network around (lat, lng)."""
+# ---------------------------------------------------------------------------
+# Real street routing via the public OSRM demo server (offline fallback below)
+# ---------------------------------------------------------------------------
+OSRM_BASE = "https://router.project-osrm.org/route/v1/driving"
+
+
+def _osrm_request(points: list[tuple[float, float]], alternatives: bool = False, timeout: int = 9) -> dict[str, Any]:
+    coord_str = ";".join(f"{lng:.6f},{lat:.6f}" for lat, lng in points)
+    url = (f"{OSRM_BASE}/{coord_str}?overview=full&geometries=geojson"
+           f"&alternatives={'true' if alternatives else 'false'}&steps=false")
+    req = urllib.request.Request(url, headers={"User-Agent": "FlowSense-Competition/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if data.get("code") != "Ok" or not data.get("routes"):
+        raise RuntimeError("OSRM returned no route")
+    return data
+
+
+def _route_poly(route: dict[str, Any]) -> list[list[float]]:
+    return [[c[1], c[0]] for c in route["geometry"]["coordinates"]]
+
+
+def _perpendicular_offset(lat: float, lng: float, tlat: float, tlng: float, meters: float) -> tuple[float, float]:
+    cos_lat = math.cos(math.radians(lat))
+    tx = tlng * 111320.0 * cos_lat
+    ty = tlat * 110540.0
+    norm = math.hypot(tx, ty) or 1.0
+    px, py = -ty / norm, tx / norm
+    return lat + py * meters / 110540.0, lng + px * meters / (111320.0 * cos_lat)
+
+
+def osrm_route(start: tuple[float, float], dest: tuple[float, float],
+               incident: dict[str, Any] | None = None, timeout: int = 9) -> dict[str, Any]:
+    """Real-road driving route. When an incident is supplied, prefer an
+    alternative / forced via-point that keeps the route clear of the zone."""
+    slat, slng = start
+    dlat, dlng = dest
+    data = _osrm_request([(slat, slng), (dlat, dlng)], alternatives=True, timeout=timeout)
+    routes = data["routes"]
+
+    def min_incident_dist(route: dict[str, Any]) -> float:
+        if not incident:
+            return 1e9
+        ilat, ilng = incident["lat"], incident["lng"]
+        pts = _route_poly(route)
+        # ignore the first two points: when the origin IS the accident scene
+        # the route naturally starts there; avoidance applies to the corridor.
+        interior = pts[2:] if len(pts) > 2 else pts
+        return min(haversine_m((ilat, ilng), p) for p in interior)
+
+    chosen = routes[0]
+    note = "Real street route (OSRM) · live congestion shown on the map traffic layer."
+    if incident:
+        safe = [r for r in routes if min_incident_dist(r) > 180]
+        if safe:
+            chosen = min(safe, key=lambda r: r["distance"])
+            note = "Real street route (OSRM) · alternative chosen to keep clear of the accident zone."
+        elif min_incident_dist(chosen) < 180:
+            pts = _route_poly(chosen)
+            ilat, ilng = incident["lat"], incident["lng"]
+            interior_idx = list(range(2, len(pts))) or list(range(len(pts)))
+            bi = min(interior_idx, key=lambda i: haversine_m((ilat, ilng), pts[i]))
+            a = pts[max(0, bi - 1)]
+            b = pts[min(len(pts) - 1, bi + 1)]
+            tlat, tlng = b[0] - a[0], b[1] - a[1]
+            for side in (1, -1):
+                via = _perpendicular_offset(ilat, ilng, tlat, tlng, 340 * side)
+                try:
+                    d2 = _osrm_request([(slat, slng), via, (dlat, dlng)], alternatives=False, timeout=timeout)
+                    r2 = d2["routes"][0]
+                    if min_incident_dist(r2) > 150:
+                        chosen = r2
+                        note = "Real street route (OSRM) · detour waypoint added around the accident zone."
+                        break
+                except Exception:
+                    continue
+
+    poly = _route_poly(chosen)
+    return {
+        "route": poly,
+        "distance_km": round(chosen["distance"] / 1000.0, 2),
+        "eta_min": round(chosen["duration"] / 60.0, 1),
+        "mode": "osrm-real",
+        "note": note,
+        "congested_avoided": 0,
+        "source": "osrm",
+    }
+
+
+def generate_roads(center: tuple[float, float], n: int = 14, tick: float = 0.0) -> list[dict[str, Any]]:
+    """Deterministic city-grid arterial network around (lat, lng).
+
+    Parallel horizontal/vertical avenues plus a few diagonal expressways form
+    a clean mesh that spans the map view (no random starburst). Geometry is
+    stable for a centre; ``tick`` only modulates congestion for a live feel.
+    """
     rng = random.Random(_seed_for(*center))
     lat0, lng0 = center
     cos_lat = math.cos(math.radians(lat0))
     roads: list[dict[str, Any]] = []
 
-    for i in range(n):
-        angle = rng.uniform(0, 2 * math.pi)
-        off_r = rng.uniform(0.0035, 0.017)
-        clat = lat0 + math.cos(angle) * off_r
-        clng = lng0 + math.sin(angle) * off_r / cos_lat
-        length = rng.uniform(0.007, 0.017)
-        pts: list[list[float]] = []
-        for k in range(4):
-            t = (k / 3.0 - 0.5) * length
-            jitter = rng.uniform(-0.0011, 0.0011)
-            dlat = math.cos(angle) * t - math.sin(angle) * jitter
-            dlng = (math.sin(angle) * t + math.cos(angle) * jitter) / cos_lat
-            pts.append([round(clat + dlat, 6), round(clng + dlng, 6)])
-
-        congestion = round(rng.random(), 3)
-        if congestion < 0.34:
+    def _add(pts: list[list[float]], idx: int) -> None:
+        base = rng.random()
+        live = 0.5 + 0.5 * math.sin(tick * 0.55 + idx * 1.31)
+        congestion = round(min(0.97, max(0.05, base * (0.72 + 0.30 * live))), 3)
+        if congestion < 0.52:
             level, color = "free", LEVEL_COLORS["free"]
-        elif congestion < 0.68:
+        elif congestion < 0.78:
             level, color = "moderate", LEVEL_COLORS["moderate"]
         else:
             level, color = "heavy", LEVEL_COLORS["heavy"]
-        speed = round(58 * (1 - congestion * 0.82), 1)
-
         roads.append({
-            "id": f"RD-{i+1:02d}",
-            "name": ROAD_NAMES[i % len(ROAD_NAMES)],
+            "id": f"RD-{idx+1:02d}",
+            "name": ROAD_NAMES[idx % len(ROAD_NAMES)],
             "points": pts,
             "congestion": congestion,
             "level": level,
             "color": color,
-            "speed_kmh": speed,
+            "speed_kmh": round(58 * (1 - congestion * 0.82), 1),
             "blocked": False,
         })
+
+    # horizontal avenues (east-west), evenly spaced, spanning the view
+    for k in range(6):
+        lat = lat0 + (k - 2.5) * 0.0096
+        bend = rng.uniform(-0.0006, 0.0006)
+        pts = []
+        for j in range(8):
+            f = j / 7.0
+            lng = lng0 - 0.055 + f * 0.110
+            pts.append([round(lat + math.sin(f * math.pi) * bend, 6), round(lng, 6)])
+        _add(pts, len(roads))
+
+    # vertical avenues (north-south)
+    for k in range(5):
+        lng = lng0 + (k - 2.0) * 0.0100
+        bend = rng.uniform(-0.0006, 0.0006)
+        pts = []
+        for j in range(8):
+            f = j / 7.0
+            lat = lat0 - 0.034 + f * 0.068
+            pts.append([round(lat, 6), round(lng + math.sin(f * math.pi) * bend / cos_lat, 6)])
+        _add(pts, len(roads))
+
+    # diagonal expressways
+    for ang_deg, off in ((24.0, 0.006), (156.0, -0.005), (-28.0, 0.004)):
+        angle = math.radians(ang_deg)
+        clat = lat0 + math.cos(angle) * off
+        clng = lng0 + math.sin(angle) * off / cos_lat
+        bend = rng.uniform(-0.0008, 0.0008)
+        pts = []
+        for j in range(8):
+            f = j / 7.0
+            t = (f - 0.5) * 0.072
+            curve = math.sin(f * math.pi) * bend
+            dlat = math.cos(angle) * t - math.sin(angle) * curve
+            dlng = (math.sin(angle) * t + math.cos(angle) * curve) / cos_lat
+            pts.append([round(clat + dlat, 6), round(clng + dlng, 6)])
+        _add(pts, len(roads))
+
     return roads
 
 
@@ -183,8 +305,8 @@ def build_detour(lat: float, lng: float, roads: list[dict[str, Any]]) -> dict[st
     }
 
 
-def roads_payload(center: tuple[float, float]) -> dict[str, Any]:
-    roads = generate_roads(center)
+def roads_payload(center: tuple[float, float], tick: float = 0.0) -> dict[str, Any]:
+    roads = generate_roads(center, tick=tick)
     counts = {"free": 0, "moderate": 0, "heavy": 0}
     for r in roads:
         counts[r["level"]] = counts.get(r["level"], 0) + 1

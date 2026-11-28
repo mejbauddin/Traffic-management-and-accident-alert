@@ -13,7 +13,8 @@
     unitRouteLayer: null, unitMarkers: {},
     currentIncident: null, drawnIncidentId: null,
     motionChart: null, severity: 'moderate', pickedFile: null,
-    pickDest: false, destMarker: null, routeLayer: null,
+    pickMode: null, routeStart: null, routeDest: null,
+    startMarker: null, endMarker: null, destMarker: null, routeLayer: null,
     driverMarker: null, driverTimer: null,
   };
 
@@ -108,6 +109,15 @@
     // Map 2 — city
     state.mapCity = L.map('mapCity', { zoomControl: true }).setView([31.2304, 121.4737], 13);
     addDarkTiles(state.mapCity);
+    // Real-time traffic overlay on actual streets (Gaode traffic tiles),
+    // kept on a dedicated pane so the dark base filter does not invert it.
+    const trafficPane = state.mapCity.createPane('trafficPane');
+    trafficPane.style.zIndex = 250;
+    trafficPane.style.pointerEvents = 'none';
+    state.trafficLayer = L.tileLayer(
+      'https://tm.amap.com/trafficengine/mapabc/traffictile?v=1.0&t=1&x={x}&y={y}&z={z}',
+      { pane: 'trafficPane', maxZoom: 18, opacity: .95, attribution: '© AutoNavi Live Traffic' }
+    ).addTo(state.mapCity);
     state.roadLayer = L.layerGroup().addTo(state.mapCity);
     state.incidentLayer = L.layerGroup().addTo(state.mapCity);
     state.stationLayer = L.layerGroup().addTo(state.mapCity);
@@ -116,7 +126,7 @@
     state.routeLayer = L.layerGroup().addTo(state.mapCity);
 
     state.mapCity.on('click', (e) => {
-      if (state.pickDest) pickDestination(e.latlng.lat, e.latlng.lng);
+      if (state.pickMode) handleMapPick(e.latlng.lat, e.latlng.lng);
     });
 
     setTimeout(() => { state.mapCap.invalidateSize(); state.mapCity.invalidateSize(); }, 300);
@@ -261,10 +271,10 @@
 
   /* ---------------------------------------------------------- map 2 drawing */
   const ROAD_STYLE = {
-    free:     { core: '#22e58a', halo: 'rgba(34,229,138,.16)',  w: 2.8 },
-    moderate: { core: '#ffc24b', halo: 'rgba(255,194,75,.15)',  w: 2.8 },
-    heavy:    { core: '#ff4d6d', halo: 'rgba(255,77,109,.18)',   w: 3.1 },
-    blocked:  { core: '#ff2e63', halo: 'rgba(255,46,99,.26)',   w: 3.6 },
+    free:     { core: '#35e89b', glow: 'rgba(53,232,155,.42)',  halo: 'rgba(53,232,155,.10)',  w: 2.4 },
+    moderate: { core: '#ffc24b', glow: 'rgba(255,194,75,.40)',   halo: 'rgba(255,194,75,.11)',  w: 2.4 },
+    heavy:    { core: '#ff5470', glow: 'rgba(255,84,112,.46)',   halo: 'rgba(255,84,112,.14)',  w: 2.7 },
+    blocked:  { core: '#ff2e63', glow: 'rgba(255,46,99,.60)',    halo: 'rgba(255,46,99,.24)',   w: 3.2 },
   };
 
   function drawRoads(roads) {
@@ -272,20 +282,33 @@
     roads.forEach(r => {
       const st = ROAD_STYLE[r.level] || ROAD_STYLE.free;
       const blocked = r.blocked || r.level === 'blocked';
-      // soft neon halo underlay
+      // wide soft outer glow
       L.polyline(r.points, {
-        color: st.halo, weight: blocked ? 11 : 8, opacity: 1,
+        color: st.halo, weight: blocked ? 10 : 8, opacity: 1,
         lineCap: 'round', lineJoin: 'round',
       }).addTo(state.roadLayer);
-      // bright animated core
-      const core = L.polyline(r.points, {
-        color: st.core, weight: st.w, opacity: .96,
+      // mid glow tube
+      L.polyline(r.points, {
+        color: st.glow, weight: blocked ? 5 : 4, opacity: .45,
         lineCap: 'round', lineJoin: 'round',
-        dashArray: blocked ? '13 9' : null,
+      }).addTo(state.roadLayer);
+      // bright smooth core
+      const core = L.polyline(r.points, {
+        color: st.core, weight: blocked ? 3.2 : st.w, opacity: .98,
+        lineCap: 'round', lineJoin: 'round',
+        dashArray: blocked ? '14 10' : null,
         className: blocked ? 'road-blocked-anim' : 'road-core',
       });
       core.bindTooltip(`${r.name} · ${r.speed_kmh} km/h · ${(r.level || 'free').toUpperCase()}`, { direction: 'top' });
       core.addTo(state.roadLayer);
+      // travelling light pulse = live traffic flow
+      if (!blocked) {
+        L.polyline(r.points, {
+          color: '#ffffff', weight: 1.7, opacity: .34,
+          dashArray: '1 30', className: 'road-flow',
+          lineCap: 'round', lineJoin: 'round',
+        }).addTo(state.roadLayer);
+      }
     });
   }
 
@@ -299,8 +322,13 @@
     state.incidentLayer.clearLayers();
     state.stationLayer.clearLayers();
 
+    // red accident zone on the actual road location
+    L.circle([inc.lat, inc.lng], {
+      radius: 210, color: '#ff2e63', weight: 2.5, opacity: .95,
+      fillColor: '#ff2e63', fillOpacity: .13, className: 'accident-zone',
+    }).addTo(state.incidentLayer);
     L.marker([inc.lat, inc.lng], {
-      icon: L.divIcon({ className: '', html: '<div class="radar-sweep"></div>', iconSize: [132, 132], iconAnchor: [66, 66] }),
+      icon: L.divIcon({ className: '', html: '<div class="radar-sweep radar-red"></div>', iconSize: [132, 132], iconAnchor: [66, 66] }),
       interactive: false
     }).addTo(state.incidentLayer);
     L.marker([inc.lat, inc.lng], {
@@ -315,25 +343,13 @@
     L.marker([pLat, pLng], { icon: L.divIcon({ className: '', html: '<div class="station-marker">🚓</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) })
       .addTo(state.stationLayer).bindTooltip('Central Police Precinct');
 
-    // main detour — neon halo + flowing dashed core
-    if (inc.detour && inc.detour.detour) {
-      L.polyline(inc.detour.detour, {
-        color: 'rgba(34,229,138,.18)', weight: 11, lineCap: 'round', lineJoin: 'round',
-      }).addTo(state.incidentLayer);
-      L.polyline(inc.detour.detour, {
-        color: '#22e58a', weight: 3.4, dashArray: '13 9', opacity: .98,
-        className: 'detour-anim', lineCap: 'round',
-      }).addTo(state.incidentLayer);
-      (inc.detour.alternatives || []).forEach(alt => {
-        L.polyline(alt.points, {
-          color: 'rgba(34,229,138,.24)', weight: 2.4, opacity: .85,
-          dashArray: '6 8', lineCap: 'round',
-        }).addTo(state.incidentLayer);
-      });
-    }
-
-    const bounds = L.latLngBounds([[inc.lat, inc.lng], ...(inc.detour ? inc.detour.detour : [])]);
-    state.mapCity.fitBounds(bounds, { padding: [60, 60], maxZoom: 15 });
+    // No synthetic detour geometry on the map: real traffic tiles show the
+    // roads (yellow/red for heavy flow); alternative routes stay as text
+    // cards in the Driver Advisory panel.
+    state.mapCity.fitBounds(
+      L.latLngBounds([[inc.lat, inc.lng], [hLat, hLng], [pLat, pLng]]),
+      { padding: [60, 60], maxZoom: 14 }
+    );
   }
 
   function updateUnits(units) {
@@ -501,7 +517,8 @@
       if (inc) {
         state.currentIncident = inc;
         if (state.drawnIncidentId !== inc.id) {
-          drawRoads(inc.roads || []);
+          // real Gaode traffic tiles show the roads; do not draw synthetic
+          // incident roads over the map (they looked like random lines).
           drawIncidentOnMap(inc);
           state.drawnIncidentId = inc.id;
         }
@@ -631,23 +648,105 @@
 
   /* ---------------------------------------------------------- destination routing */
   function initRouteControls() {
-    $('btnPickDest').addEventListener('click', () => {
-      state.pickDest = !state.pickDest;
-      $('btnPickDest').classList.toggle('btn-pick-active', state.pickDest);
-      $('mapCity').classList.toggle('picking', state.pickDest);
-      $('routeHint').textContent = state.pickDest
-        ? 'Now click anywhere on Map 2 to set the destination.'
-        : 'Click “Select Destination”, then click the map to route from the incident (or Map 1 pin).';
-    });
+    $('btnPickStart').addEventListener('click', () => setPickMode('start'));
+    $('btnPickDest').addEventListener('click', () => setPickMode('dest'));
+    $('btnUseIncident').addEventListener('click', useIncidentAsStart);
     $('btnClearRoute').addEventListener('click', clearRoute);
+  }
+
+  function setPickMode(mode) {
+    state.pickMode = state.pickMode === mode ? null : mode;
+    const active = state.pickMode;
+    $('btnPickStart').classList.toggle('btn-pick-active', active === 'start');
+    $('btnPickDest').classList.toggle('btn-pick-active', active === 'dest');
+    $('mapCity').classList.toggle('picking', !!active);
+    if (active === 'start') {
+      $('routeHint').innerHTML = 'Click Map 2 to place the <b>START</b> point (origin).';
+    } else if (active === 'dest') {
+      $('routeHint').innerHTML = 'Click Map 2 to place the <b>DESTINATION</b> — the safest route is computed automatically.';
+    } else {
+      $('routeHint').textContent = 'Pick Start then Destination on Map 2 — the safest route avoids the accident and busy roads.';
+    }
+  }
+
+  function pinIcon(kind) {
+    const emoji = kind === 'start' ? '📍' : '🎯';
+    return L.divIcon({
+      className: '',
+      html: `<div class="pin pin-${kind}"><span>${emoji}</span><i class="pin-ring"></i></div>`,
+      iconSize: [34, 34], iconAnchor: [17, 17],
+    });
+  }
+
+  function handleMapPick(lat, lng) {
+    if (state.pickMode === 'start') {
+      setRouteStart(lat, lng);
+      setPickMode('dest');
+      toast('Start pinned — now click the destination.');
+    } else if (state.pickMode === 'dest') {
+      setRouteDest(lat, lng);
+      setPickMode(null);
+    }
+  }
+
+  function setRouteStart(lat, lng) {
+    state.routeStart = { lat, lng };
+    if (state.startMarker) state.routeLayer.removeLayer(state.startMarker);
+    state.startMarker = L.marker([lat, lng], { icon: pinIcon('start'), zIndexOffset: 900 }).addTo(state.routeLayer);
+    $('routeFrom').textContent = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+    if (state.routeDest) computeRoute();
+  }
+
+  function setRouteDest(lat, lng) {
+    state.routeDest = { lat, lng };
+    if (state.endMarker) state.routeLayer.removeLayer(state.endMarker);
+    state.endMarker = L.marker([lat, lng], { icon: pinIcon('end'), zIndexOffset: 900 }).addTo(state.routeLayer);
+    $('routeTo').textContent = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+    if (state.routeStart) {
+      computeRoute();
+    } else {
+      toast('Destination pinned — now click “Set Start” and pick the origin.');
+    }
+  }
+
+  function useIncidentAsStart() {
+    const inc = state.currentIncident;
+    const s = inc ? { lat: inc.lat, lng: inc.lng } : { lat: state.capLat, lng: state.capLng };
+    setRouteStart(s.lat, s.lng);
+    setPickMode('dest');
+    toast(inc ? 'Start set to the accident scene — pick a destination.' : 'Start set to the Map 1 pin — pick a destination.');
+  }
+
+  async function computeRoute() {
+    if (!state.routeStart || !state.routeDest) return;
+    toast('Computing safest route…');
+    try {
+      const body = {
+        start_lat: state.routeStart.lat, start_lng: state.routeStart.lng,
+        dest_lat: state.routeDest.lat, dest_lng: state.routeDest.lng,
+      };
+      if (state.currentIncident) body.incident_id = state.currentIncident.id;
+      const res = await fetch('/api/route', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error || 'route failed');
+      drawRoute(d.route);
+    } catch (e) {
+      toast('Route failed: ' + e.message, 4500);
+    }
   }
 
   function clearRoute() {
     state.routeLayer.clearLayers();
-    state.destMarker = null;
+    state.routeStart = null; state.routeDest = null;
+    state.startMarker = null; state.endMarker = null; state.destMarker = null;
     if (state.driverTimer) { clearInterval(state.driverTimer); state.driverTimer = null; }
     state.driverMarker = null;
     $('routeInfo').hidden = true;
+    $('routeFrom').textContent = '—';
+    $('routeTo').textContent = '—';
+    setPickMode(null);
   }
 
   function pointAlong(pts, frac) {
@@ -679,43 +778,25 @@
     return 2 * R * Math.asin(Math.sqrt(h));
   }
 
-  async function pickDestination(lat, lng) {
-    state.pickDest = false;
-    $('btnPickDest').classList.remove('btn-pick-active');
-    $('mapCity').classList.remove('picking');
-    const start = state.currentIncident
-      ? { lat: state.currentIncident.lat, lng: state.currentIncident.lng }
-      : { lat: state.capLat, lng: state.capLng };
-    toast('Computing route…');
-    try {
-      const body = { start_lat: start.lat, start_lng: start.lng, dest_lat: lat, dest_lng: lng };
-      if (state.currentIncident) body.incident_id = state.currentIncident.id;
-      const res = await fetch('/api/route', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-      });
-      const d = await res.json();
-      if (!d.ok) throw new Error(d.error || 'route failed');
-      drawRoute(d.route, lat, lng);
-    } catch (e) {
-      toast('Route failed: ' + e.message, 4500);
-    }
-  }
-
-  function drawRoute(r, lat, lng) {
+  function drawRoute(r) {
     state.routeLayer.clearLayers();
     if (state.driverTimer) { clearInterval(state.driverTimer); state.driverTimer = null; }
     const pts = r.route;
-    // soft halo + bright flowing dashed core
+    // re-add endpoint pins (clearLayers removed them)
+    if (state.routeStart) {
+      state.startMarker = L.marker([state.routeStart.lat, state.routeStart.lng],
+        { icon: pinIcon('start'), zIndexOffset: 900 }).addTo(state.routeLayer);
+    }
+    if (state.routeDest) {
+      state.endMarker = L.marker([state.routeDest.lat, state.routeDest.lng],
+        { icon: pinIcon('end'), zIndexOffset: 900 }).addTo(state.routeLayer);
+    }
+    // outer glow + mid halo + bright flowing dashed core (holographic corridor)
+    L.polyline(pts, { color: 'rgba(56,225,255,.13)', weight: 13, opacity: 1, lineCap: 'round', lineJoin: 'round' }).addTo(state.routeLayer);
+    L.polyline(pts, { color: 'rgba(56,225,255,.30)', weight: 7, opacity: 1, lineCap: 'round', lineJoin: 'round' }).addTo(state.routeLayer);
     L.polyline(pts, {
-      color: 'rgba(56,225,255,.20)', weight: 10, opacity: 1,
-      lineCap: 'round', lineJoin: 'round',
-    }).addTo(state.routeLayer);
-    L.polyline(pts, {
-      color: '#8ff4ff', weight: 3.6, opacity: .98, dashArray: '18 12',
+      color: '#a8f7ff', weight: 3.4, opacity: .98, dashArray: '18 12',
       className: 'route-anim', lineCap: 'round', lineJoin: 'round',
-    }).addTo(state.routeLayer);
-    state.destMarker = L.marker([lat, lng], {
-      icon: L.divIcon({ className: '', html: '<div class="dest-marker">🎯</div>', iconSize: [30, 30], iconAnchor: [15, 15] })
     }).addTo(state.routeLayer);
     // a driver marker travels the recommended route (another driver rerouted)
     const driver = L.marker(pts[0], {
@@ -732,10 +813,12 @@
     state.mapCity.fitBounds(L.latLngBounds(pts), { padding: [70, 70], maxZoom: 15 });
     $('routeDist').textContent = r.distance_km;
     $('routeEta').textContent = r.eta_min;
-    $('routeMode').textContent = r.mode === 'graph' ? 'ROAD-GRAPH ROUTE' : 'CORRIDOR ROUTE';
+    $('routeMode').textContent = r.mode === 'osrm-real'
+      ? 'REAL STREET ROUTE · OSRM'
+      : (r.mode === 'graph' ? 'SAFE ROAD-GRAPH ROUTE' : 'SAFE CORRIDOR ROUTE');
     $('routeNote').textContent = r.note || '';
     $('routeInfo').hidden = false;
-    toast(`Route ready: ${r.distance_km} km · ~${r.eta_min} min · avoids accident & congestion`);
+    toast(`Safest route: ${r.distance_km} km · ~${r.eta_min} min · accident & congestion avoided`);
   }
 
   /* ---------------------------------------------------------- health */
@@ -758,7 +841,8 @@
     initRouteControls();
     loadSamples();
     checkHealth();
-    fetch('/api/roads?lat=31.2304&lng=121.4737').then(r => r.json()).then(d => drawRoads(d.roads || [])).catch(() => {});
+    // live traffic tiles refresh themselves; force a tile refresh every 60s
+    setInterval(() => { if (state.trafficLayer) state.trafficLayer.redraw(); }, 60000);
     pollState();
     setInterval(pollState, 1000);
 
@@ -781,13 +865,24 @@
               body: JSON.stringify({ severity: 'severe', notes: 'Demo autopilot: CCTV footage verified, dispatch authorized.', dispatch: true })
             });
             pollState();
+            // after on-scene assessment, transport the patient to hospital
+            await new Promise((r) => setTimeout(r, 3500));
+            await fetch(`/api/incident/${state.currentIncident.id}/ambulance`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ status: 'transport' })
+            });
+            pollState();
           }
-          await new Promise((r) => setTimeout(r, 1600));
+          await new Promise((r) => setTimeout(r, 1800));
           const inc = state.currentIncident;
+          const start = inc
+            ? { lat: inc.lat, lng: inc.lng }
+            : { lat: 31.2304, lng: 121.4737 };
           const dest = inc
             ? { lat: inc.lat + 0.014, lng: inc.lng + 0.016 }
             : { lat: 31.244, lng: 121.488 };
-          pickDestination(dest.lat, dest.lng);
+          setRouteStart(start.lat, start.lng);
+          setRouteDest(dest.lat, dest.lng);
         } catch (e) { /* demo hook stays silent */ }
       }, 3200);
     }

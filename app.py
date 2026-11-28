@@ -59,7 +59,11 @@ def roads():
         lng = float(request.args.get("lng", config.CITY_CENTER[1]))
     except ValueError:
         lat, lng = config.CITY_CENTER
-    return jsonify(traffic.roads_payload((lat, lng)))
+    try:
+        tick = float(request.args.get("tick", 0.0))
+    except ValueError:
+        tick = 0.0
+    return jsonify(traffic.roads_payload((lat, lng), tick))
 
 
 # --------------------------------------------------------------------------- test clips
@@ -110,7 +114,12 @@ def route():
     if None in (slat, slng, dlat, dlng):
         return jsonify({"ok": False, "error": "start_lat/start_lng/dest_lat/dest_lng required"}), 400
 
-    result = traffic.build_route((slat, slng), (dlat, dlng), roads, blocked)
+    try:
+        result = traffic.osrm_route((slat, slng), (dlat, dlng), inc)
+    except Exception:
+        # offline / OSRM unreachable: deterministic congestion-aware graph fallback
+        result = traffic.build_route((slat, slng), (dlat, dlng), roads, blocked)
+        result["note"] = (result.get("note", "") + " · offline demo graph fallback").strip(" ·")
     return jsonify({"ok": True, "route": result})
 
 

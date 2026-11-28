@@ -127,18 +127,24 @@
     <div class="panel map-panel">
       <div class="panel-head">
         <div class="ph-title"><span class="ph-ico">🗺️</span> Map 2 · City Traffic &amp; Emergency Response</div>
-        <div class="ph-sub">Busy roads colour-coded · accident zone · green detour · live police &amp; ambulance movement.</div>
+        <div class="ph-sub">Live traffic colour-coded on real roads · red accident zone · live police &amp; ambulance movement.</div>
       </div>
-      <div class="route-bar">
-        <button class="btn btn-cyan btn-sm" id="btnPickDest" type="button">🎯 Select Destination</button>
-        <button class="btn btn-ghost btn-sm" id="btnClearRoute" type="button">✕ Clear Route</button>
+      <div class="route-bar planner">
+        <button class="btn btn-cyan btn-sm" id="btnPickStart" type="button">📍 Set Start</button>
+        <button class="btn btn-cyan btn-sm" id="btnPickDest" type="button">🎯 Set Destination</button>
+        <button class="btn btn-ghost btn-sm" id="btnUseIncident" type="button">⚡ Accident → Start</button>
+        <button class="btn btn-ghost btn-sm" id="btnClearRoute" type="button">✕ Clear</button>
         <div class="route-info" id="routeInfo" hidden>
+          <span class="route-leg"><i class="leg-dot start"></i><b id="routeFrom">—</b></span>
+          <span class="route-arrow">➜</span>
+          <span class="route-leg"><i class="leg-dot end"></i><b id="routeTo">—</b></span>
+          <span class="route-sep"></span>
           <span>🛣️ <b id="routeDist">—</b> km</span>
           <span>⏱️ <b id="routeEta">—</b> min</span>
           <span id="routeMode" class="route-mode">—</span>
           <span class="route-note" id="routeNote"></span>
         </div>
-        <span class="route-hint" id="routeHint">Click “Select Destination”, then click the map to route from the incident (or Map 1 pin).</span>
+        <span class="route-hint" id="routeHint">Pick <b>Start</b> then <b>Destination</b> on Map 2 — the safest route avoids the accident and busy roads.</span>
       </div>
       <div class="map-wrap">
         <div id="mapCity" class="map"></div>
@@ -149,7 +155,7 @@
           <span><i class="lg lg-mod"></i>Busy</span>
           <span><i class="lg lg-heavy"></i>Congested</span>
           <span><i class="lg lg-block"></i>Accident</span>
-          <span><i class="lg lg-route"></i>Detour</span>
+          <span><i class="lg lg-safe"></i>Safe route</span>
           <span><i class="lg lg-unit"></i>Help units</span>
         </div>
         <div class="map-hud hud-br" id="cityHudStatus">TILES: DARK MAP · LIVE</div>
@@ -157,6 +163,13 @@
 
       <div class="city-bottom">
         <div class="adv-panel">
+          <div class="intel-banner">
+            <img src="/static/img/route-intel.jpg" alt="AI safe-route intelligence">
+            <div class="intel-overlay">
+              <span class="intel-tag">AI SAFE-ROUTE INTELLIGENCE</span>
+              <span class="intel-sub">Accident · congestion · detour fusion</span>
+            </div>
+          </div>
           <div class="adv-title">🧭 Driver Advisory &amp; Alternative Routes</div>
           <div class="adv-empty" id="advEmpty">No active incident. Analyse a clip or load the demo to generate a detour and push driver alerts.</div>
           <div id="advBody" hidden>

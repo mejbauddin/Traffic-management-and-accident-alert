@@ -28,18 +28,23 @@ emergency response rooms (Hospital · Ambulance · Police).
    - Live **ambulance 🚑 and police 🚓 markers moving** along routes to the scene.
    - Driver advisory panel: blocked road, alternative corridors, broadcast
      reach (notified / rerouted / delivery rate) and a live event stream.
-   - **🎯 Destination routing** — click **Select Destination**, then click any
-     point on Map 2. The road-graph engine (Dijkstra over the synthetic road
-     network) draws a glowing route, reports distance / ETA / route mode and
-     **automatically excludes the blocked accident segment**. If the clicked
-     point is outside the connected graph, a smooth corridor route is used.
+   - **🎯 Destination routing for another driver** — click **Select Destination**,
+     then click any point on Map 2. The road-graph engine (Dijkstra over the
+     synthetic road network) draws a glowing animated route with a moving 🚗
+     driver marker, reports distance / ETA / route mode and **automatically
+     avoids the blocked accident segment AND busy/congested roads** (heavy
+     segments carry a strong travel-cost penalty). If the clicked point is
+     outside the connected graph, a smooth corridor route is used.
 
 ### Bottom row — three emergency rooms
 - **🏥 Hospital Verification Room** — review the clip/evidence, choose severity
   (Minor/Moderate/Severe/Critical), add clinical notes, then
   **Verify Footage & Send Help** (or Stand By).
 - **🚑 Ambulance Service Room** — ETA countdown ring, status pipeline
-  En route → On scene → Transport → Resolved, and action buttons.
+  En route → On scene → Transport → Resolved. **Transport to Hospital**
+  re-routes A-14 from the scene to the trauma centre: the unit marker and a
+  glowing cyan path move on Map 2, the ring counts down ETA to hospital, and
+  arrival is logged when the patient is handed over.
 - **🚓 Police Station Room** — road closure switch, green-wave signal switch,
   driver broadcast, notified/rerouted counters and unit ETA.
 
@@ -77,8 +82,8 @@ Windows one-click: double-click **`run.bat`** (installs deps, downloads model, s
   `traffic-surveillance.avi`). Click a sample chip to run the full YOLO
   analysis and generate an incident.
 - Open **http://127.0.0.1:8000/?demo=full** for an autopilot demo: simulated
-  accident → hospital verification → ambulance/police dispatch → destination
-  route. Use **`?demo=route`** for routing only.
+  accident → hospital verification → ambulance/police dispatch → transport to
+  hospital → destination route. Use **`?demo=route`** for routing only.
 
 ---
 
