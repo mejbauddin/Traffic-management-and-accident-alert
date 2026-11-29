@@ -38,6 +38,12 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/public")
+def public_map():
+    """Public-facing Map 2-only live traffic interface."""
+    return render_template("public.html")
+
+
 # --------------------------------------------------------------------------- health
 @app.route("/api/health")
 def health():
@@ -150,12 +156,22 @@ def analyze():
     except Exception as exc:
         return jsonify({"ok": False, "error": f"Video analysis failed: {exc}"}), 500
 
+    # Conservative gate: no collision detected -> do NOT create an incident.
+    if not analysis.get("accident_detected"):
+        return jsonify({
+            "ok": True,
+            "accident": False,
+            "incident": None,
+            "analysis": analysis,
+            "message": "No accident detected in this clip.",
+        })
+
     incident = manager.create_incident(
         lat, lng, analysis,
         video_name=upload.filename,
         video_url=f"/uploads/{saved_name}",
     )
-    return jsonify({"ok": True, "incident": incident})
+    return jsonify({"ok": True, "accident": True, "incident": incident})
 
 
 @app.route("/api/incident/simulate", methods=["POST"])

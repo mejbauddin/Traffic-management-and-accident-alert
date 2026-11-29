@@ -135,6 +135,10 @@ class EmergencyManager:
         analysis = {
             "engine": "Demo simulation · pre-trained vision pipeline",
             "model_loaded": True,
+            "accident_detected": True,
+            "accident_reasons": ["demo collision proxy"],
+            "accident_time_s": 11.2,
+            "accident_frame": "/static/img/accident-alert.jpg",
             "frames_sampled": 24,
             "duration_s": 18.4,
             "vehicle_count": 7,

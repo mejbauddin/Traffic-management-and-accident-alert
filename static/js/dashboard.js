@@ -5,6 +5,8 @@
 (function () {
   'use strict';
   const $ = (id) => document.getElementById(id);
+  // Public standalone page (/public) renders only Map 2; skip Map 1 / rooms.
+  const PUBLIC = document.body && document.body.dataset.page === 'public';
 
   /* Gaode (AutoNavi) tiles use GCJ-02; backend/OSRM geometry is WGS-84.
      Convert WGS->GCJ when plotting backend coordinates on Map 2 so the red
@@ -70,8 +72,9 @@
 
   /* ---------------------------------------------------------- clock */
   function tickClock() {
-    const d = new Date();
-    $('clock').textContent = d.toLocaleTimeString('en-GB');
+    const el = $('clock');
+    if (!el) return;
+    el.textContent = new Date().toLocaleTimeString('en-GB');
   }
   setInterval(tickClock, 1000); tickClock();
 
@@ -132,19 +135,21 @@
   }
 
   function initMaps() {
-    // Map 1 — capture
-    state.mapCap = L.map('mapCapture', { zoomControl: true, attributionControl: true })
-      .setView([state.capLat, state.capLng], 14);
-    addDarkTiles(state.mapCap);
-    state.capMarker = L.marker([state.capLat, state.capLng], {
-      icon: L.divIcon({ className: '', html: '<div class="cap-marker"></div>', iconSize: [18, 18], iconAnchor: [9, 9] })
-    }).addTo(state.mapCap);
-    state.mapCap.on('click', (e) => {
-      state.capLat = e.latlng.lat; state.capLng = e.latlng.lng;
-      state.capMarker.setLatLng(e.latlng);
+    // Map 1 — capture (control-room page only; absent on the public page)
+    if (!PUBLIC) {
+      state.mapCap = L.map('mapCapture', { zoomControl: true, attributionControl: true })
+        .setView([state.capLat, state.capLng], 14);
+      addDarkTiles(state.mapCap);
+      state.capMarker = L.marker([state.capLat, state.capLng], {
+        icon: L.divIcon({ className: '', html: '<div class="cap-marker"></div>', iconSize: [18, 18], iconAnchor: [9, 9] })
+      }).addTo(state.mapCap);
+      state.mapCap.on('click', (e) => {
+        state.capLat = e.latlng.lat; state.capLng = e.latlng.lng;
+        state.capMarker.setLatLng(e.latlng);
+        updateCapCoords();
+      });
       updateCapCoords();
-    });
-    updateCapCoords();
+    }
 
     // Map 2 — city
     state.mapCity = L.map('mapCity', { zoomControl: true }).setView([31.2304, 121.4737], 13);
@@ -169,7 +174,7 @@
       if (state.pickMode) handleMapPick(e.latlng.lat, e.latlng.lng);
     });
 
-    setTimeout(() => { state.mapCap.invalidateSize(); state.mapCity.invalidateSize(); }, 300);
+    setTimeout(() => { if (state.mapCap) state.mapCap.invalidateSize(); state.mapCity.invalidateSize(); }, 300);
   }
 
   function updateCapCoords() {
@@ -229,9 +234,16 @@
       const res = await fetch('/api/analyze', { method: 'POST', body: fd });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || 'Analysis failed');
+      if (data.accident === false || !data.incident) {
+        renderNoAccident(data.analysis || {});
+        state.currentIncident = null;
+        toast('No accident detected — clip appears normal. No incident created.', 4500);
+        pollState();
+        return;
+      }
       renderAnalysis(data.incident);
       state.currentIncident = data.incident;
-      toast(`Analysis complete · confidence ${(data.incident.analysis.confidence * 100).toFixed(0)}% · incident ${data.incident.id}`);
+      toast(`Accident detected · confidence ${(data.incident.analysis.confidence * 100).toFixed(0)}% · incident ${data.incident.id}`);
       pollState();
     } catch (err) {
       toast('Analysis error: ' + err.message, 5000);
@@ -260,6 +272,8 @@
   function renderAnalysis(inc) {
     const a = inc.analysis;
     $('analysisBox').hidden = false;
+    const verdict = $('anVerdict');
+    verdict.hidden = true; verdict.className = 'an-verdict'; verdict.innerHTML = '';
     const pct = Math.round((a.confidence || 0) * 100);
     $('anGauge').style.setProperty('--p', pct);
     $('anScore').textContent = pct + '%';
@@ -277,6 +291,15 @@
       grid.appendChild(img);
     });
 
+    renderMotionChart(a);
+
+    // sync severity segmented control
+    state.severity = inc.severity || 'moderate';
+    document.querySelectorAll('#severitySeg button').forEach(b =>
+      b.classList.toggle('active', b.dataset.sev === state.severity));
+  }
+
+  function renderMotionChart(a) {
     if (state.motionChart) state.motionChart.destroy();
     const ctx = $('motionChart').getContext('2d');
     state.motionChart = new Chart(ctx, {
@@ -302,11 +325,24 @@
         }
       }
     });
+  }
 
-    // sync severity segmented control
-    state.severity = inc.severity || 'moderate';
-    document.querySelectorAll('#severitySeg button').forEach(b =>
-      b.classList.toggle('active', b.dataset.sev === state.severity));
+  function renderNoAccident(a) {
+    $('analysisBox').hidden = false;
+    const verdict = $('anVerdict');
+    verdict.hidden = false;
+    verdict.className = 'an-verdict ok';
+    verdict.innerHTML = '✅ <span><b>No accident detected.</b> The clip appears to show normal traffic — no incident, map alert or emergency room was created.</span>';
+    const pct = Math.round((a.confidence || 0) * 100);
+    $('anGauge').style.setProperty('--p', pct);
+    $('anScore').textContent = pct + '%';
+    $('anSeverity').textContent = 'NO ACCIDENT';
+    $('anVehicles').textContent = a.vehicle_count != null ? a.vehicle_count + ' vehicles' : '—';
+    $('anMotion').textContent = a.peak_motion != null ? a.peak_motion.toFixed(2) : '—';
+    $('anImpact').textContent = '—';
+    $('anEngine').textContent = a.engine || '—';
+    $('evidenceGrid').innerHTML = '';
+    renderMotionChart(a);
   }
 
   /* ---------------------------------------------------------- map 2 drawing */
@@ -471,6 +507,32 @@
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
+  function renderRoomMedia(prefix, inc) {
+    const img = $(prefix + 'Evidence');
+    const vid = $(prefix + 'Video');
+    const a = (inc && inc.analysis) || {};
+    const frame = a.accident_frame || (a.evidence && a.evidence[0]) || null;
+    const t = (a.accident_time_s != null ? a.accident_time_s : a.impact_time_s) || 0;
+
+    // Clear detected accident-moment still.
+    if (frame) { img.src = frame; img.hidden = false; img.alt = 'Detected accident moment'; }
+    else { img.removeAttribute('src'); img.hidden = true; }
+
+    // Playable source clip, poster = accident frame, opens at the impact time.
+    if (inc && inc.video_url) {
+      vid.src = inc.video_url;
+      if (frame) vid.poster = frame; else vid.removeAttribute('poster');
+      vid.hidden = false;
+      vid.dataset.seeked = '0';
+      const seek = () => { try { vid.currentTime = Math.max(0, t); } catch (e) { /* metadata not ready */ } };
+      vid.onloadedmetadata = seek;
+      vid.onplay = () => { if (vid.dataset.seeked === '0') { vid.dataset.seeked = '1'; seek(); } };
+    } else {
+      vid.removeAttribute('src');
+      vid.hidden = true;
+    }
+  }
+
   function renderRooms(inc, units) {
     // HOSPITAL
     if (!inc) {
@@ -481,11 +543,7 @@
       $('hospId').textContent = inc.id;
       $('hospLoc').textContent = `${inc.lat.toFixed(4)}, ${inc.lng.toFixed(4)}`;
       $('hospTime').textContent = inc.time;
-      const ev = (inc.analysis && inc.analysis.evidence && inc.analysis.evidence[0]);
-      const img = $('hospEvidence'), vid = $('hospVideo');
-      if (ev) { img.src = ev; img.hidden = false; vid.hidden = true; }
-      else if (inc.video_url) { vid.src = inc.video_url; vid.hidden = false; img.hidden = true; }
-      else { img.hidden = true; vid.hidden = true; }
+      renderRoomMedia('hosp', inc);
       const pill = $('hospStatusPill');
       if (inc.hospital && inc.hospital.verified) {
         pill.textContent = inc.ambulance_id ? 'VERIFIED · DISPATCHED' : 'VERIFIED · STAND BY';
@@ -546,11 +604,7 @@
       $('polEmpty').hidden = true; $('polBody').hidden = false;
       $('polId').textContent = inc.id;
 
-      const pev = (inc.analysis && inc.analysis.evidence && inc.analysis.evidence[0]);
-      const pimg = $('polEvidence'), pvid = $('polVideo');
-      if (pev) { pimg.src = pev; pimg.hidden = false; pvid.hidden = true; }
-      else if (inc.video_url) { pvid.src = inc.video_url; pvid.hidden = false; pimg.hidden = true; }
-      else { pimg.hidden = true; pvid.hidden = true; }
+      renderRoomMedia('pol', inc);
 
       const decisionBox = $('polDecisionBox'), standbyBox = $('polStandbyBox'), ops = $('polOps');
       const pill = $('polStatusPill');
@@ -634,6 +688,27 @@
     } catch (e) {
       $('engineText').textContent = 'Backend offline — start python app.py';
     }
+  }
+
+  /* ---------------------------------------------------------- public poller */
+  // Public /public page: Map 2 only — no KPI strip, rooms or Map 1.
+  async function pollPublic() {
+    try {
+      const res = await fetch('/api/state');
+      const d = await res.json();
+      if (!d.ok) return;
+      renderFeed(d.feed || []);
+      updateUnits(d.units || []);
+      const inc = d.incidents && d.incidents[0];
+      if (inc) {
+        state.currentIncident = inc;
+        if (state.drawnIncidentId !== inc.id) { drawIncidentOnMap(inc); state.drawnIncidentId = inc.id; }
+        renderAdvisory(inc);
+      } else {
+        state.currentIncident = null;
+        renderAdvisory(null);
+      }
+    } catch (e) { /* backend offline — map tiles still render */ }
   }
 
   /* ---------------------------------------------------------- room actions */
@@ -973,9 +1048,16 @@
   /* ---------------------------------------------------------- boot */
   document.addEventListener('DOMContentLoaded', () => {
     initMaps();
+    initRouteControls();
+    if (PUBLIC) {
+      // Public Map-2-only interface: live map, route planner, advisory, feed.
+      setInterval(() => { if (state.trafficLayer) state.trafficLayer.redraw(); }, 60000);
+      pollPublic();
+      setInterval(pollPublic, 1000);
+      return;
+    }
     initCaptureControls();
     initRoomActions();
-    initRouteControls();
     loadSamples();
     checkHealth();
     // live traffic tiles refresh themselves; force a tile refresh every 60s

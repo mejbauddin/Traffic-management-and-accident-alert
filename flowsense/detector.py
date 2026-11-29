@@ -172,12 +172,14 @@ class VisionDetector:
             series: list[float] = []
             vehicle_counts: list[int] = []
             overlaps: list[float] = []
-            evidence: list[str] = []
             prev_gray = None
             peak_motion = 0.0
             peak_idx = 0
             peak_frame = None
-            peak_vehicles: list[dict] = []
+            best_signal = -1.0
+            best_impact_frame = None
+            best_impact_idx = 0
+            top_candidates: list[tuple[float, object]] = []
             sampled = 0
 
             for n, idx in enumerate(indices):
@@ -215,14 +217,19 @@ class VisionDetector:
                     peak_motion = motion
                     peak_idx = n
                     peak_frame = annotated.copy()
-                    peak_vehicles = vehicles
 
-                # Save up to 4 evidence frames: peak + high-overlap moments.
-                if (n == peak_idx or overlap > 0.25) and len(evidence) < 4 and annotated is not None:
-                    fname = f"{incident_id}_ev{len(evidence)+1}.jpg"
-                    fpath = os.path.join(config.EVIDENCE_DIR, fname)
-                    if _imwrite_unicode(fpath, annotated):
-                        evidence.append(f"/uploads/evidence/{fname}")
+                # Collision-impact signal: vehicle overlap dominates, motion spike helps.
+                signal = (overlap * 2.0 + motion * 0.8) if vehicles else motion
+                if signal > best_signal:
+                    best_signal = signal
+                    best_impact_idx = n
+                    best_impact_frame = annotated.copy()
+
+                # Keep the strongest candidate frames for the evidence gallery.
+                if overlap > 0.22 or motion > 0.55:
+                    top_candidates.append((signal, annotated.copy()))
+                    top_candidates.sort(key=lambda t: t[0], reverse=True)
+                    top_candidates = top_candidates[:4]
 
             cap.release()
 
@@ -232,31 +239,69 @@ class VisionDetector:
             peak_motion = round(min(1.0, peak_motion), 4)
             max_overlap = round(max(overlaps or [0.0]), 3)
             max_vehicles = max(vehicle_counts or [0])
-            impact_time = round((peak_idx / max(1, len(series) - 1)) * duration_s, 1)
+            impact_time = round((best_impact_idx / max(1, len(series) - 1)) * duration_s, 1)
 
-            # Accident confidence fusion: motion spike + collision overlap + density.
-            density = min(1.0, max_vehicles / 6.0)
-            score = 0.50 * peak_motion + 0.30 * max_overlap + 0.20 * density
-            confidence = round(min(0.98, 0.42 + score * 0.55), 3)
-            if max_overlap >= 0.30 or (peak_motion >= 0.55 and max_vehicles >= 2):
-                confidence = min(0.98, confidence + 0.12)
-
-            if confidence >= 0.80:
-                severity = "critical"
-            elif confidence >= 0.62:
-                severity = "severe"
+            # ---- Conservative accident decision -----------------------------
+            # A real collision needs a strong vehicle overlap (collision proxy)
+            # or a very abrupt impact spike with nearby vehicles. Ordinary traffic
+            # motion alone must NOT raise an alert.
+            reasons: list[str] = []
+            accident = False
+            if self._net is not None:
+                if max_overlap >= 0.38:
+                    accident = True
+                    reasons.append(f"vehicle overlap {max_overlap:.2f} (collision proxy)")
+                elif peak_motion >= 0.70 and max_vehicles >= 2 and max_overlap >= 0.20:
+                    accident = True
+                    reasons.append("abrupt impact motion with overlapping vehicles")
             else:
-                severity = "moderate"
+                # Motion-only fallback (no YOLO): require an extreme spike.
+                if peak_motion >= 0.82:
+                    accident = True
+                    reasons.append("extreme motion spike (heuristic fallback)")
 
-            # Ensure at least one evidence image even if no trigger fired.
-            if not evidence and peak_frame is not None:
-                fname = f"{incident_id}_ev1.jpg"
-                if _imwrite_unicode(os.path.join(config.EVIDENCE_DIR, fname), peak_frame):
-                    evidence.append(f"/uploads/evidence/{fname}")
+            density = min(1.0, max_vehicles / 6.0)
+            if accident:
+                confidence = round(min(0.97, 0.74 + 0.18 * min(1.0, max_overlap / 0.6)
+                                       + 0.06 * min(1.0, peak_motion)), 3)
+                if max_overlap >= 0.50 or confidence >= 0.90:
+                    severity = "critical"
+                elif confidence >= 0.80:
+                    severity = "severe"
+                else:
+                    severity = "moderate"
+            else:
+                # Low, honest confidence for normal clips.
+                confidence = round(min(0.45, 0.10 + 0.22 * peak_motion
+                                       + 0.10 * max_overlap + 0.04 * density), 3)
+                severity = "none"
+
+            # ---- Evidence: save frames ONLY when an accident is detected ----
+            evidence: list[str] = []
+            accident_frame = None
+            if accident and best_impact_frame is not None:
+                primary = f"{incident_id}_accident.jpg"
+                if _imwrite_unicode(os.path.join(config.EVIDENCE_DIR, primary), best_impact_frame):
+                    accident_frame = f"/uploads/evidence/{primary}"
+                    evidence.append(accident_frame)
+                k = 0
+                for _sig, frame in top_candidates:
+                    if k >= 3:
+                        break
+                    fname = f"{incident_id}_ev{k+1}.jpg"
+                    if _imwrite_unicode(os.path.join(config.EVIDENCE_DIR, fname), frame):
+                        url = f"/uploads/evidence/{fname}"
+                        if url not in evidence:
+                            evidence.append(url)
+                            k += 1
 
             return {
                 "engine": self.engine_name,
                 "model_loaded": self.model_loaded,
+                "accident_detected": accident,
+                "accident_reasons": reasons,
+                "accident_time_s": impact_time if accident else None,
+                "accident_frame": accident_frame,
                 "frames_sampled": sampled,
                 "duration_s": duration_s,
                 "vehicle_count": max_vehicles,

@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FlowSense AI · Public Live Traffic Map</title>
+<link rel="preconnect" href="https://miaoda.feishu.cn">
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Orbitron:wght@500;700;800;900&family=Rajdhani:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="/static/vendor/leaflet.min.css">
+<link rel="stylesheet" href="/static/css/dashboard.css">
+<style>
+  body{background:#050b18;}
+  .public-topbar{max-width:1500px;margin:0 auto;padding:16px 24px 0;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;position:relative;z-index:10;}
+  .public-topbar .brand-text h1{font-size:20px;}
+  .public-shell{max-width:1500px;margin:0 auto;padding:16px 24px 30px;display:flex;flex-direction:column;gap:16px;position:relative;z-index:10;}
+  .public-shell .maps-grid{grid-template-columns:1fr;gap:0;}
+  .public-shell .map-wrap{height:64vh;min-height:480px;}
+  .public-foot{max-width:1500px;margin:0 auto;padding:0 24px 28px;color:var(--muted);font-size:11.5px;display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;position:relative;z-index:10;}
+  .public-foot b{color:var(--cyan);}
+  @media (max-width:900px){
+    .public-topbar{padding:14px 16px 0;}
+    .public-shell{padding:14px 16px 24px;}
+    .public-shell .map-wrap{height:440px;}
+  }
+</style>
+</head>
+<body data-page="public">
+<div class="bg-grid"></div>
+<div class="bg-glow g1"></div>
+<div class="bg-glow g2"></div>
+
+<header class="public-topbar">
+  <div class="brand">
+    <div class="brand-mark">
+      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>
+    </div>
+    <div class="brand-text">
+      <h1>FlowSense <span>AI</span></h1>
+      <small>PUBLIC LIVE TRAFFIC MAP · CITY RESPONSE VIEW</small>
+    </div>
+  </div>
+  <div class="top-right" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    <div class="sys-pill"><span class="dot-live"></span>LIVE · PUBLIC VIEW</div>
+    <a class="btn btn-cyan btn-sm" href="/" target="_blank" rel="noopener">🛰 Control Room</a>
+  </div>
+</header>
+
+<main class="public-shell">
+  <section class="maps-grid">
+
+    <!-- ============ MAP 2 : CITY TRAFFIC + RESPONSE (public only) ============ -->
+    <div class="panel map-panel">
+      <div class="panel-head">
+        <div class="ph-title"><span class="ph-ico">🗺️</span> Map 2 · City Traffic &amp; Emergency Response</div>
+        <div class="ph-sub">Live traffic colour-coded on real roads · red accident zone · live police &amp; ambulance movement.</div>
+      </div>
+      <div class="route-bar planner">
+        <button class="btn btn-cyan btn-sm" id="btnPickStart" type="button">📍 Set Start</button>
+        <button class="btn btn-cyan btn-sm" id="btnPickDest" type="button">🎯 Set Destination</button>
+        <button class="btn btn-ghost btn-sm" id="btnUseIncident" type="button">⚡ Accident → Start</button>
+        <button class="btn btn-ghost btn-sm" id="btnClearRoute" type="button">✕ Clear</button>
+        <div class="route-info" id="routeInfo" hidden>
+          <span class="route-leg"><i class="leg-dot start"></i><b id="routeFrom">—</b></span>
+          <span class="route-arrow">➜</span>
+          <span class="route-leg"><i class="leg-dot end"></i><b id="routeTo">—</b></span>
+          <span class="route-sep"></span>
+          <span>🛣️ <b id="routeDist">—</b> km</span>
+          <span>⏱️ <b id="routeEta">—</b> min</span>
+          <span id="routeMode" class="route-mode">—</span>
+          <span class="route-note" id="routeNote"></span>
+        </div>
+        <span class="route-hint" id="routeHint">Pick <b>Start</b> then <b>Destination</b> on the map — the safest route avoids the accident and busy roads.</span>
+      </div>
+      <div class="map-wrap">
+        <div id="mapCity" class="map"></div>
+        <div class="map-fx"></div>
+        <div class="map-hud hud-tl"><span class="hud-dot"></span>LIVE TACTICAL MAP · TRAFFIC + UNITS</div>
+        <div class="map-hud hud-bl legend">
+          <span><i class="lg lg-free"></i>Flowing</span>
+          <span><i class="lg lg-mod"></i>Busy</span>
+          <span><i class="lg lg-heavy"></i>Congested</span>
+          <span><i class="lg lg-block"></i>Accident</span>
+          <span><i class="lg lg-safe"></i>Safe route</span>
+          <span><i class="lg lg-unit"></i>Help units</span>
+        </div>
+        <div class="map-hud hud-br" id="cityHudStatus">TILES: DARK MAP · LIVE</div>
+      </div>
+
+      <div class="city-bottom">
+        <div class="adv-panel">
+          <div class="intel-banner">
+            <img src="/static/img/route-intel.jpg" alt="AI safe-route intelligence">
+            <div class="intel-overlay">
+              <span class="intel-tag">AI SAFE-ROUTE INTELLIGENCE</span>
+              <span class="intel-sub">Accident · congestion · detour fusion</span>
+            </div>
+          </div>
+          <div class="adv-title">🧭 Driver Advisory &amp; Alternative Routes</div>
+          <div class="adv-empty" id="advEmpty">No active incident. Analyse a clip or load the demo to generate a detour and push driver alerts.</div>
+          <div id="advBody" hidden>
+            <div class="adv-blocked">Blocked segment: <b id="advBlocked">—</b></div>
+            <div class="adv-list" id="advList"></div>
+            <button class="btn btn-violet btn-block" id="btnBroadcast" type="button">📡 Push Reroute to Nearby Drivers</button>
+            <div class="adv-reach">
+              <div><b id="advNotified">0</b><span>Drivers notified</span></div>
+              <div><b id="advRerouted">0</b><span>Rerouted</span></div>
+              <div><b class="green">98.6%</b><span>Delivery rate</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="feed-panel">
+          <div class="adv-title">📡 Live Event Stream</div>
+          <div class="feed-list" id="feedList"></div>
+        </div>
+      </div>
+    </div>
+
+  </section>
+</main>
+
+<footer class="public-foot">
+  <span>FlowSense AI · Team <b>DevDynamos</b> · Pre-trained YOLOv4-tiny vision + Flask + Leaflet</span>
+  <span>Public live-map view · control-room verification and dispatch available in the full dashboard.</span>
+</footer>
+
+<div class="toast" id="toast"></div>
+
+<script src="/static/vendor/leaflet.min.js"></script>
+<script src="/static/js/dashboard.js"></script>
+</body>
+</html>

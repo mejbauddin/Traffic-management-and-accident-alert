@@ -87,6 +87,14 @@ Windows one-click: double-click **`run.bat`** (installs deps, downloads model, s
   and Police rooms dispatch their own units separately. Use **`?demo=route`**
   for routing only.
 
+**Public interface (Map 2 only):** open **http://127.0.0.1:8000/public**.
+This standalone public view shows only the **City Traffic & Emergency Response**
+map — live colour-coded traffic on real streets, the red accident block loop,
+moving ambulance/police units, the from-to route planner, Driver Advisory
+alternatives and the live event stream. It deliberately omits Map 1 (video
+analysis) and the Hospital / Police verification rooms. The full control room
+stays at `/`; its top bar has a **🌐 Public Map** link to open `/public`.
+
 ---
 
 ## 3. Project structure
@@ -129,7 +137,7 @@ FlowSense-Python-System/
 | GET | `/api/test-videos` | List bundled demo clips (`test_videos/`) |
 | GET | `/test-videos/<filename>` | Stream a bundled demo clip |
 | POST | `/api/route` | `start_lat/start_lng/dest_lat/dest_lng` + optional `incident_id` → route (blocked segment excluded) |
-| POST | `/api/analyze` | Multipart `video` + `lat` + `lng` → analysis + incident |
+| POST | `/api/analyze` | Multipart `video` + `lat` + `lng` → analysis; creates an incident **only when an accident is detected** (`accident:false` + `incident:null` for normal clips) |
 | POST | `/api/incident/simulate` | Generate a demo accident incident |
 | GET | `/api/state` | Full snapshot: incidents, units, feed, KPIs |
 | POST | `/api/incident/<id>/verify` | Hospital verify + **ambulance A-14 only** (`severity`, `notes`, `dispatch`) |
